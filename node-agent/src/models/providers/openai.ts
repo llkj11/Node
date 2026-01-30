@@ -1,4 +1,5 @@
-import type { ModelProvider, ModelRunParams, ModelRunResult } from "../types.js";
+import type { ModelProvider, ModelRunParams, ModelRunResult, TokenUsage } from "../types.js";
+import { normalizeUsage } from "../types.js";
 import type { ToolCall, ToolDefinition } from "../../tools/types.js";
 import type { Config } from "../../config/schema.js";
 import type { AuthProfileManager, ResolvedAuthProfile, ProviderAuthConfig } from "../auth-profiles.js";
@@ -58,8 +59,9 @@ export function createOpenAIProvider(config: Config, authManager?: AuthProfileMa
           const outputItems = Array.isArray(response.output) ? response.output : [];
           const toolCalls = extractToolCalls(outputItems);
           const text = extractText(outputItems);
+          const usage = extractUsage(response);
 
-          return { text, toolCalls };
+          return { text, toolCalls, usage, model: providerConfig.model };
         } catch (err) {
           lastError = err;
           const reason = classifyProviderError(err);
@@ -133,6 +135,17 @@ function extractText(outputItems: Array<Record<string, unknown>>): string {
     }
   }
   return chunks.join("").trim();
+}
+
+function extractUsage(response: Record<string, unknown>): TokenUsage | undefined {
+  const usage = response.usage as Record<string, unknown> | undefined;
+  if (!usage) return undefined;
+  // OpenAI Responses API uses input_tokens/output_tokens
+  return normalizeUsage({
+    input: usage.input_tokens ?? usage.prompt_tokens,
+    output: usage.output_tokens ?? usage.completion_tokens,
+    total: usage.total_tokens
+  });
 }
 
 function parseArgs(raw: unknown): Record<string, unknown> {

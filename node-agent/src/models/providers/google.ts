@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ModelProvider, ModelRunParams, ModelRunResult } from "../types.js";
+import type { ModelProvider, ModelRunParams, ModelRunResult, TokenUsage } from "../types.js";
+import { normalizeUsage } from "../types.js";
 import type { ToolCall, ToolDefinition } from "../../tools/types.js";
 import type { Config } from "../../config/schema.js";
 import type { AuthProfileManager, ResolvedAuthProfile, ProviderAuthConfig } from "../auth-profiles.js";
@@ -63,7 +64,8 @@ export function createGoogleProvider(config: Config, authManager?: AuthProfileMa
           const parts = candidates[0]?.content?.parts ?? [];
           const toolCalls = extractToolCalls(parts);
           const text = extractText(parts);
-          return { text, toolCalls };
+          const usage = extractUsage(response);
+          return { text, toolCalls, usage, model: providerConfig.model };
         } catch (err) {
           lastError = err;
           const reason = classifyProviderError(err);
@@ -122,8 +124,8 @@ function buildContents(
 
   const systemInstruction = systemParts.length
     ? {
-        parts: [{ text: systemParts.join("\n\n") }]
-      }
+      parts: [{ text: systemParts.join("\n\n") }]
+    }
     : undefined;
 
   return { systemInstruction, contents };
@@ -159,6 +161,17 @@ function extractText(parts: Array<Record<string, unknown>>): string {
     if (typeof part.text === "string") chunks.push(part.text);
   }
   return chunks.join("").trim();
+}
+
+function extractUsage(response: Record<string, unknown>): TokenUsage | undefined {
+  const metadata = response.usageMetadata as Record<string, unknown> | undefined;
+  if (!metadata) return undefined;
+  // Gemini uses promptTokenCount/candidatesTokenCount
+  return normalizeUsage({
+    input: metadata.promptTokenCount,
+    output: metadata.candidatesTokenCount,
+    total: metadata.totalTokenCount
+  });
 }
 
 function parseArgs(raw: unknown): Record<string, unknown> {

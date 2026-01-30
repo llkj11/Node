@@ -1,4 +1,5 @@
-import type { ModelProvider, ModelRunParams, ModelRunResult } from "../types.js";
+import type { ModelProvider, ModelRunParams, ModelRunResult, TokenUsage } from "../types.js";
+import { normalizeUsage } from "../types.js";
 import type { ToolCall, ToolDefinition } from "../../tools/types.js";
 import type { Config } from "../../config/schema.js";
 import type { AuthProfileManager, ResolvedAuthProfile, ProviderAuthConfig } from "../auth-profiles.js";
@@ -62,7 +63,8 @@ export function createAnthropicProvider(config: Config, authManager?: AuthProfil
           const content = Array.isArray(response.content) ? response.content : [];
           const toolCalls = extractToolCalls(content);
           const text = extractText(content);
-          return { text, toolCalls };
+          const usage = extractUsage(response);
+          return { text, toolCalls, usage, model: providerConfig.model };
         } catch (err) {
           lastError = err;
           const reason = classifyProviderError(err);
@@ -144,6 +146,17 @@ function extractText(content: Array<Record<string, unknown>>): string {
     }
   }
   return chunks.join("").trim();
+}
+
+function extractUsage(response: Record<string, unknown>): TokenUsage | undefined {
+  const usage = response.usage as Record<string, unknown> | undefined;
+  if (!usage) return undefined;
+  return normalizeUsage({
+    input: usage.input_tokens,
+    output: usage.output_tokens,
+    cacheRead: usage.cache_read_input_tokens,
+    cacheWrite: usage.cache_creation_input_tokens
+  });
 }
 
 function safeParse(input: string): { id?: string; output?: unknown } | null {

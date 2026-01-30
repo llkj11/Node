@@ -1,8 +1,9 @@
 import type { AgentRuntime } from "./runtime.js";
 import type { ToolCall, ToolResult, ToolDefinition } from "../tools/types.js";
 import type { ToolRunner } from "../tools/runner.js";
-import type { ModelProvider, ModelMessage, StreamEvent } from "../models/types.js";
+import type { ModelProvider, ModelMessage, StreamEvent, TokenUsage } from "../models/types.js";
 import { runToolLoop } from "./tool-loop.js";
+import { recordUsage } from "../models/session-usage.js";
 
 export type AgentMessage = {
   role: "system" | "user" | "assistant" | "tool";
@@ -14,6 +15,10 @@ export type AgentRunResult = {
   toolCalls: ToolCall[];
   toolResults: ToolResult[];
   messages: AgentMessage[];
+  /** Aggregated token usage for this run */
+  usage?: TokenUsage;
+  /** Model used for the run */
+  model?: string;
 };
 
 export type AgentRunParams = {
@@ -34,6 +39,8 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
   const allToolResults: ToolResult[] = [];
   const maxLoops = params.maxToolLoops ?? 4;
   let responseText = "";
+  let totalUsage: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  let usedModel: string | undefined;
 
   for (let attempt = 0; attempt < maxLoops; attempt += 1) {
     const modelResponse = await params.provider.run({
@@ -46,6 +53,21 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     });
 
     responseText = modelResponse.text ?? "";
+    usedModel = modelResponse.model ?? usedModel;
+
+    // Accumulate usage
+    if (modelResponse.usage) {
+      totalUsage.input = (totalUsage.input ?? 0) + (modelResponse.usage.input ?? 0);
+      totalUsage.output = (totalUsage.output ?? 0) + (modelResponse.usage.output ?? 0);
+      totalUsage.cacheRead = (totalUsage.cacheRead ?? 0) + (modelResponse.usage.cacheRead ?? 0);
+      totalUsage.cacheWrite = (totalUsage.cacheWrite ?? 0) + (modelResponse.usage.cacheWrite ?? 0);
+
+      // Record to session usage tracker
+      if (params.sessionKey) {
+        recordUsage(params.sessionKey, usedModel, modelResponse.usage);
+      }
+    }
+
     if (responseText) {
       transcript.push({ role: "assistant", content: responseText });
       params.onStream?.({ type: "assistant_delta", delta: responseText });
@@ -76,11 +98,16 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     if (requiresApproval(toolOutcome.toolResults)) break;
   }
 
+  // Only include usage if we have data
+  const hasUsage = (totalUsage.input ?? 0) > 0 || (totalUsage.output ?? 0) > 0;
+
   return {
     response: responseText,
     toolCalls: allToolCalls,
     toolResults: allToolResults,
-    messages: transcript
+    messages: transcript,
+    usage: hasUsage ? totalUsage : undefined,
+    model: usedModel
   };
 }
 

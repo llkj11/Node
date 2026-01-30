@@ -48,7 +48,7 @@ export async function runAgentTurn(
         provider,
         toolRunner,
         tools: ctx.toolRegistry.list(),
-        messages: mergedMessages,
+        messages: mergedMessages as AgentMessage[],
         sessionKey: options?.sessionKey,
         workspaceDir,
         onStream: options?.onStream

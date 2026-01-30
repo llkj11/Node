@@ -9,6 +9,7 @@ import { createOnboardingWizard } from "./onboarding.js";
 import { buildConfigSchema } from "./config-schema.js";
 import { renderPortal } from "./portal.js";
 import { readConfigFile, writeConfigFile } from "./config-store.js";
+import { getAllSessionUsages, getSessionUsage, getTotalUsage } from "../models/session-usage.js";
 
 export type GatewayServer = {
   start: () => Promise<void>;
@@ -174,6 +175,35 @@ export function createGatewayServer(options: GatewayOptions): GatewayServer {
           const sessions = (await options.runContext.runtime.sessionStore?.list()) ?? [];
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ sessions }));
+          return;
+        }
+        if (url.pathname === "/usage" && req.method === "GET") {
+          const sessionKey = url.searchParams.get("session");
+          if (sessionKey) {
+            const usage = getSessionUsage(sessionKey);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(usage ? {
+              session: sessionKey,
+              requests: usage.requests,
+              totalInput: usage.totalInput,
+              totalOutput: usage.totalOutput,
+              totalCacheRead: usage.totalCacheRead,
+              totalCacheWrite: usage.totalCacheWrite,
+              models: Object.fromEntries(usage.models),
+              startedAt: usage.startedAt,
+              lastRequestAt: usage.lastRequestAt
+            } : { session: sessionKey, error: "not_found" }));
+          } else {
+            const sessions = getAllSessionUsages().map(s => ({
+              sessionKey: s.sessionKey,
+              requests: s.requests,
+              totalInput: s.totalInput,
+              totalOutput: s.totalOutput
+            }));
+            const total = getTotalUsage();
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ sessions, total }));
+          }
           return;
         }
         if (url.pathname === "/tools/invoke" && req.method === "POST") {

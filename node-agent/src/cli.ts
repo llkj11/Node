@@ -18,30 +18,37 @@ const commands: Record<string, CommandHandler> = {
 
 const [, , command, ...rest] = process.argv;
 
-if (!command) {
-  Promise.resolve(handleGateway(["run", "--open", "--wizard"])).catch((err) => {
+// Wrap in async IIFE to allow top-level returns
+(async () => {
+  if (!command) {
+    try {
+      await handleGateway(["run", "--open", "--wizard"]);
+    } catch (err) {
+      console.error("[node-agent] command failed", err);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (command === "help" || command === "--help" || command === "-h") {
+    printHelp();
+    process.exit(0);
+  }
+
+  const handler = commands[command];
+  if (!handler) {
+    console.error(`[node-agent] Unknown command: ${command}`);
+    printHelp();
+    process.exit(1);
+  }
+
+  try {
+    await handler(rest);
+  } catch (err) {
     console.error("[node-agent] command failed", err);
     process.exitCode = 1;
-  });
-  return;
-}
-
-if (command === "help" || command === "--help" || command === "-h") {
-  printHelp();
-  process.exit(0);
-}
-
-const handler = commands[command];
-if (!handler) {
-  console.error(`[node-agent] Unknown command: ${command}`);
-  printHelp();
-  process.exit(1);
-}
-
-Promise.resolve(handler(rest)).catch((err) => {
-  console.error("[node-agent] command failed", err);
-  process.exitCode = 1;
-});
+  }
+})();
 
 async function handleGateway(args: string[]): Promise<void> {
   const sub = args[0] ?? "run";

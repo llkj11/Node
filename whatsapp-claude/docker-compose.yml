@@ -1,0 +1,20 @@
+services:
+  whatsapp:
+    build: .
+    container_name: whatsapp-claude
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - HOME=/app
+    volumes:
+      # App files (for the bot to run)
+      - ./auth:/app/auth
+      - ./sessions.json:/app/sessions.json
+      - ./stats.json:/app/stats.json
+      # Claude OAuth credentials
+      - ~/.claude:/app/.claude
+      - ./.claude/CLAUDE.md:/app/.claude/CLAUDE.md
+      # Full server access - everything lives here
+      - /home/kj:/home/kj
+      # Docker socket for container management
+      - /var/run/docker.sock:/var/run/docker.sock

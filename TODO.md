@@ -22,6 +22,8 @@
 ## Parity Remaining (Next)
 - [x] Add full gateway daemon management (uninstall, logs, health/probe CLI, deep status)
 - [x] Add gateway discovery + remote access helpers (SSH/tailscale parity)
+- [x] Add provider usage tracking (token counts per request/session, `/usage` endpoint)
+- [x] Add Gemini subscription support (gcloud OAuth, quota fetching)
 - [ ] Expand portal UI (sessions list, approvals, tools, memory editor, live stream)
 - [ ] Memory flush before compaction (silent prompt + write-to-memory)
 - [ ] Memory embeddings + vector search (local/remote providers + config)
@@ -29,6 +31,7 @@
 - [ ] Memory CLI (status/index/search) like Moltbot
 - [ ] Workspace bootstrap markers for missing files + truncation limits
 - [ ] Session→memory indexing toggle + sources config
+
 
 ## Foundations (Done)
 - [x] Scaffold project structure in `node-agent/`
