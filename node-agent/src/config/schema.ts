@@ -1,5 +1,22 @@
 export type ToolPolicyMode = "allow" | "prompt" | "deny";
 
+/** A model preset with main provider/model and optional fallbacks */
+export type ModelPreset = {
+  /** Display name for the preset */
+  name: string;
+  /** Primary provider ID (e.g., "anthropic", "google", "openai") */
+  provider: string;
+  /** Primary model ID within the provider */
+  model: string;
+  /** Fallback configurations in priority order */
+  fallbacks?: Array<{
+    provider: string;
+    model: string;
+  }>;
+  /** Optional override for max output tokens */
+  maxOutputTokens?: number;
+};
+
 export type Config = {
   agentId: string;
   dataDir: string;
@@ -19,6 +36,10 @@ export type Config = {
     providerMode: "sdk" | "http";
     defaultProvider: string;
     fallbackProviders: string[];
+    /** Named model presets (main + fallbacks) */
+    presets?: Record<string, ModelPreset>;
+    /** Currently active preset name */
+    activePreset?: string;
     auth: {
       profilesFile: string;
       cooldownSeconds: number;

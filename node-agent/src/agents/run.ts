@@ -66,8 +66,17 @@ export async function runAgentTurn(
 
 function selectProviderOrder(config: Config, registry: ProviderRegistry) {
   const order: string[] = [];
-  if (config.models.defaultProvider) order.push(config.models.defaultProvider);
-  order.push(...config.models.fallbackProviders);
+
+  // Use preset-based ordering if presets are configured
+  if (config.models.presets && Object.keys(config.models.presets).length > 0) {
+    const { resolveActivePreset, getProviderOrderFromPreset } = require("../models/preset-resolver.js");
+    const preset = resolveActivePreset(config);
+    order.push(...getProviderOrderFromPreset(preset));
+  } else {
+    // Legacy: use defaultProvider + fallbackProviders
+    if (config.models.defaultProvider) order.push(config.models.defaultProvider);
+    order.push(...config.models.fallbackProviders);
+  }
 
   const providers: typeof registry.list = registry.list.bind(registry);
   const seen = new Set<string>();

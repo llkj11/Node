@@ -10,6 +10,7 @@ import { buildConfigSchema } from "./config-schema.js";
 import { renderPortal } from "./portal.js";
 import { readConfigFile, writeConfigFile } from "./config-store.js";
 import { getAllSessionUsages, getSessionUsage, getTotalUsage } from "../models/session-usage.js";
+import { resolveActivePreset, listPresets, getPreset } from "../models/preset-resolver.js";
 
 export type GatewayServer = {
   start: () => Promise<void>;
@@ -205,6 +206,117 @@ export function createGatewayServer(options: GatewayOptions): GatewayServer {
             res.end(JSON.stringify({ sessions, total }));
           }
           return;
+        }
+        // Preset endpoints
+        if (url.pathname === "/presets" && req.method === "GET") {
+          const presets = listPresets(options.config);
+          const active = resolveActivePreset(options.config);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            presets: presets.map(p => ({
+              ...p,
+              isActive: p.id === active.id
+            })),
+            activePreset: active.id
+          }));
+          return;
+        }
+        if (url.pathname === "/presets/active" && req.method === "GET") {
+          const active = resolveActivePreset(options.config);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(active));
+          return;
+        }
+        if (url.pathname === "/presets/active" && req.method === "PUT") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { preset: string };
+            const preset = getPreset(options.config, payload.preset);
+            if (!preset) {
+              res.writeHead(404, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "preset_not_found", preset: payload.preset }));
+              return;
+            }
+            // Update active preset in config file
+            const fileData = readConfigFile(options.config);
+            const updated = {
+              ...(fileData.config ?? {}),
+              models: {
+                ...((fileData.config as any)?.models ?? {}),
+                activePreset: payload.preset
+              }
+            };
+            writeConfigFile(options.config, updated);
+            options.config.models.activePreset = payload.preset;
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: true, activePreset: payload.preset, preset }));
+          } catch (err) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "invalid_request" }));
+          }
+          return;
+        }
+        if (url.pathname.startsWith("/presets/") && req.method === "GET") {
+          const presetId = url.pathname.slice("/presets/".length);
+          if (presetId && presetId !== "active") {
+            const preset = getPreset(options.config, presetId);
+            if (preset) {
+              const active = resolveActivePreset(options.config);
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ...preset, isActive: preset.id === active.id }));
+            } else {
+              res.writeHead(404, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "not_found" }));
+            }
+            return;
+          }
+        }
+        if (url.pathname.startsWith("/presets/") && req.method === "PUT") {
+          const presetId = url.pathname.slice("/presets/".length);
+          if (presetId && presetId !== "active") {
+            const body = await readBody(req);
+            try {
+              const payload = JSON.parse(body) as {
+                name?: string;
+                provider?: string;
+                model?: string;
+                fallbacks?: Array<{ provider: string; model: string }>;
+                maxOutputTokens?: number;
+              };
+              const existing = options.config.models.presets?.[presetId];
+              const newPreset = {
+                name: payload.name ?? existing?.name ?? presetId,
+                provider: payload.provider ?? existing?.provider ?? "anthropic",
+                model: payload.model ?? existing?.model ?? "",
+                fallbacks: payload.fallbacks ?? existing?.fallbacks ?? [],
+                ...(payload.maxOutputTokens ? { maxOutputTokens: payload.maxOutputTokens } : {})
+              };
+              // Update file
+              const fileData = readConfigFile(options.config);
+              const updated = {
+                ...(fileData.config ?? {}),
+                models: {
+                  ...((fileData.config as any)?.models ?? {}),
+                  presets: {
+                    ...((fileData.config as any)?.models?.presets ?? {}),
+                    [presetId]: newPreset
+                  }
+                }
+              };
+              writeConfigFile(options.config, updated);
+              // Update runtime config
+              if (!options.config.models.presets) {
+                options.config.models.presets = {};
+              }
+              options.config.models.presets[presetId] = newPreset;
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: true, preset: newPreset }));
+            } catch (err) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "invalid_request" }));
+            }
+            return;
+          }
         }
         if (url.pathname === "/tools/invoke" && req.method === "POST") {
           const body = await readBody(req);
