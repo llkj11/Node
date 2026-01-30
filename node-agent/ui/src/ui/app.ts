@@ -159,7 +159,7 @@ export class NodeAgentApp extends LitElement {
 
   private connectGateway() {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}${this.basePath}/ws`;
+    const wsUrl = `${protocol}//${window.location.host}/chat/stream`;
 
     this.client = createGatewayClient(wsUrl);
 
