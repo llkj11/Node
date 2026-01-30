@@ -1,0 +1,557 @@
+import { LitElement, html, nothing } from "lit";
+import { customElement, state } from "lit/decorators.js";
+
+import { type GatewayBrowserClient, createGatewayClient, fetchJson, putJson } from "./gateway";
+import { loadSettings, saveSettings, type UiSettings } from "./storage";
+import { resolveTheme, applyTheme, type ThemeMode, type ResolvedTheme } from "./theme";
+import { type Tab, TAB_GROUPS, pathForTab, tabFromPath, iconForTab, titleForTab, subtitleForTab, normalizeBasePath } from "./navigation";
+
+declare global {
+    interface Window {
+        __NODE_AGENT_CONTROL_UI_BASE_PATH__?: string;
+        __NODE_AGENT_ASSISTANT_NAME__?: string;
+    }
+}
+
+type Preset = {
+    id: string;
+    name: string;
+    provider: string;
+    model: string;
+    fallbacks: Array<{ provider: string; model: string }>;
+    isActive?: boolean;
+};
+
+type UsageData = {
+    sessions: Array<{
+        sessionKey: string;
+        requests: number;
+        totalInput: number;
+        totalOutput: number;
+    }>;
+    total: {
+        requests: number;
+        totalInput: number;
+        totalOutput: number;
+    };
+};
+
+@customElement("node-agent-app")
+export class NodeAgentApp extends LitElement {
+    @state() settings: UiSettings = loadSettings();
+    @state() tab: Tab = "chat";
+    @state() connected = false;
+    @state() theme: ThemeMode = this.settings.theme ?? "system";
+    @state() themeResolved: ResolvedTheme = "dark";
+    @state() lastError: string | null = null;
+
+    // Chat state
+    @state() sessionKey = this.settings.sessionKey;
+    @state() chatLoading = false;
+    @state() chatSending = false;
+    @state() chatMessage = "";
+    @state() chatMessages: unknown[] = [];
+    @state() chatStream: string | null = null;
+
+    // Presets state
+    @state() presetsLoading = false;
+    @state() presets: Preset[] = [];
+    @state() activePresetId: string | null = null;
+    @state() presetsSwitching = false;
+
+    // Usage state
+    @state() usageLoading = false;
+    @state() usageData: UsageData | null = null;
+
+    // Config state
+    @state() configLoading = false;
+    @state() configRaw = "{}";
+    @state() configSaving = false;
+
+    client: GatewayBrowserClient | null = null;
+    basePath = "";
+
+    createRenderRoot() {
+        return this;
+    }
+
+    connectedCallback() {
+        super.connectedCallback();
+
+        // Resolve base path from injected config
+        this.basePath = normalizeBasePath(window.__NODE_AGENT_CONTROL_UI_BASE_PATH__ ?? "");
+
+        // Apply theme
+        this.themeResolved = resolveTheme(this.theme);
+        applyTheme(this.themeResolved);
+
+        // Parse initial tab from URL
+        const tab = tabFromPath(window.location.pathname, this.basePath);
+        if (tab) this.tab = tab;
+
+        // Connect to gateway
+        this.connectGateway();
+
+        // Handle browser navigation
+        window.addEventListener("popstate", this.handlePopState);
+    }
+
+    disconnectedCallback() {
+        super.disconnectedCallback();
+        window.removeEventListener("popstate", this.handlePopState);
+        this.client?.close();
+    }
+
+    private handlePopState = () => {
+        const tab = tabFromPath(window.location.pathname, this.basePath);
+        if (tab && tab !== this.tab) {
+            this.tab = tab;
+            this.loadTabData();
+        }
+    };
+
+    private connectGateway() {
+        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsUrl = `${protocol}//${window.location.host}${this.basePath}/ws`;
+
+        this.client = createGatewayClient(wsUrl);
+
+        this.client.onOpen(() => {
+            this.connected = true;
+            this.lastError = null;
+            this.loadTabData();
+        });
+
+        this.client.onClose(() => {
+            this.connected = false;
+            // Attempt reconnect after 3s
+            setTimeout(() => this.connectGateway(), 3000);
+        });
+
+        this.client.onMessage((msg) => {
+            if (msg.type === "chat.stream") {
+                this.chatStream = (this.chatStream ?? "") + msg.text;
+            } else if (msg.type === "chat.complete") {
+                if (this.chatStream) {
+                    this.chatMessages = [...this.chatMessages, { role: "assistant", content: this.chatStream }];
+                }
+                this.chatStream = null;
+                this.chatSending = false;
+            }
+        });
+    }
+
+    private async loadTabData() {
+        switch (this.tab) {
+            case "presets":
+                await this.loadPresets();
+                break;
+            case "usage":
+                await this.loadUsage();
+                break;
+            case "config":
+                await this.loadConfig();
+                break;
+        }
+    }
+
+    private setTab(next: Tab) {
+        if (next === this.tab) return;
+        this.tab = next;
+        const path = pathForTab(next, this.basePath);
+        window.history.pushState({}, "", path);
+        this.loadTabData();
+    }
+
+    private applySettings(next: UiSettings) {
+        this.settings = next;
+        saveSettings(next);
+    }
+
+    private setTheme(mode: ThemeMode) {
+        this.theme = mode;
+        this.themeResolved = resolveTheme(mode);
+        applyTheme(this.themeResolved);
+        this.applySettings({ ...this.settings, theme: mode });
+    }
+
+    // Chat methods
+    private async sendChat() {
+        if (!this.chatMessage.trim() || this.chatSending) return;
+
+        const message = this.chatMessage.trim();
+        this.chatMessages = [...this.chatMessages, { role: "user", content: message }];
+        this.chatMessage = "";
+        this.chatSending = true;
+        this.chatStream = "";
+
+        try {
+            const res = await fetch(`${this.basePath}/chat`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    messages: [{ role: "user", content: message }],
+                    sessionKey: this.sessionKey,
+                    stream: false,
+                }),
+            });
+            const data = await res.json();
+            if (data.reply) {
+                this.chatMessages = [...this.chatMessages, { role: "assistant", content: data.reply }];
+            }
+        } catch (err) {
+            this.lastError = String(err);
+        } finally {
+            this.chatSending = false;
+            this.chatStream = null;
+        }
+    }
+
+    private newSession() {
+        this.sessionKey = `session_${Date.now()}`;
+        this.chatMessages = [];
+        this.applySettings({ ...this.settings, sessionKey: this.sessionKey });
+    }
+
+    // Presets methods
+    private async loadPresets() {
+        this.presetsLoading = true;
+        try {
+            const data = await fetchJson<{ presets: Preset[]; activePreset: string }>(`${this.basePath}/presets`);
+            this.presets = data.presets;
+            this.activePresetId = data.activePreset;
+        } catch (err) {
+            this.lastError = String(err);
+        } finally {
+            this.presetsLoading = false;
+        }
+    }
+
+    private async switchPreset(presetId: string) {
+        if (presetId === this.activePresetId || this.presetsSwitching) return;
+
+        this.presetsSwitching = true;
+        try {
+            await putJson(`${this.basePath}/presets/active`, { preset: presetId });
+            this.activePresetId = presetId;
+            this.presets = this.presets.map(p => ({ ...p, isActive: p.id === presetId }));
+        } catch (err) {
+            this.lastError = String(err);
+        } finally {
+            this.presetsSwitching = false;
+        }
+    }
+
+    // Usage methods
+    private async loadUsage() {
+        this.usageLoading = true;
+        try {
+            this.usageData = await fetchJson<UsageData>(`${this.basePath}/usage`);
+        } catch (err) {
+            this.lastError = String(err);
+        } finally {
+            this.usageLoading = false;
+        }
+    }
+
+    // Config methods
+    private async loadConfig() {
+        this.configLoading = true;
+        try {
+            const data = await fetchJson<{ config: unknown }>(`${this.basePath}/config`);
+            this.configRaw = JSON.stringify(data.config, null, 2);
+        } catch (err) {
+            this.lastError = String(err);
+        } finally {
+            this.configLoading = false;
+        }
+    }
+
+    private async saveConfig() {
+        this.configSaving = true;
+        try {
+            const config = JSON.parse(this.configRaw);
+            await fetch(`${this.basePath}/config`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ config }),
+            });
+        } catch (err) {
+            this.lastError = String(err);
+        } finally {
+            this.configSaving = false;
+        }
+    }
+
+    render() {
+        return html`
+      <div class="app ${this.themeResolved}">
+        <!-- Header -->
+        <header class="topbar">
+          <div class="topbar__brand">
+            <span class="topbar__logo">🔮</span>
+            <span class="topbar__title">Node Agent</span>
+          </div>
+          
+          <nav class="topbar__nav">
+            ${TAB_GROUPS.map(group => html`
+              <div class="topbar__group">
+                ${group.tabs.map(tab => html`
+                  <button
+                    class="topbar__tab ${this.tab === tab ? "active" : ""}"
+                    @click=${() => this.setTab(tab as Tab)}
+                  >
+                    <span class="topbar__tab-icon">${iconForTab(tab as Tab)}</span>
+                    <span class="topbar__tab-label">${titleForTab(tab as Tab)}</span>
+                  </button>
+                `)}
+              </div>
+            `)}
+          </nav>
+          
+          <div class="topbar__actions">
+            <span class="topbar__status ${this.connected ? "connected" : "disconnected"}">
+              ${this.connected ? "●" : "○"}
+            </span>
+            <button class="btn btn--sm" @click=${() => this.setTheme(this.theme === "dark" ? "light" : "dark")}>
+              ${this.theme === "dark" ? "☀️" : "🌙"}
+            </button>
+          </div>
+        </header>
+        
+        <!-- Error banner -->
+        ${this.lastError ? html`
+          <div class="callout danger" style="margin: 8px;">
+            ${this.lastError}
+            <button class="btn btn--sm" @click=${() => this.lastError = null}>×</button>
+          </div>
+        ` : nothing}
+        
+        <!-- Main content -->
+        <main class="main">
+          <div class="page-header">
+            <h1>${titleForTab(this.tab)}</h1>
+            <p class="muted">${subtitleForTab(this.tab)}</p>
+          </div>
+          
+          ${this.renderTabContent()}
+        </main>
+      </div>
+    `;
+    }
+
+    private renderTabContent() {
+        switch (this.tab) {
+            case "chat":
+                return this.renderChat();
+            case "presets":
+                return this.renderPresets();
+            case "usage":
+                return this.renderUsage();
+            case "config":
+                return this.renderConfig();
+            case "sessions":
+                return this.renderSessions();
+            default:
+                return html`<div>Unknown tab</div>`;
+        }
+    }
+
+    private renderChat() {
+        return html`
+      <section class="card chat">
+        <div class="chat-thread">
+          ${this.chatMessages.map((msg: any) => html`
+            <div class="chat-message chat-message--${msg.role}">
+              <div class="chat-message__avatar">${msg.role === "user" ? "👤" : "🤖"}</div>
+              <div class="chat-message__content">${msg.content}</div>
+            </div>
+          `)}
+          ${this.chatStream ? html`
+            <div class="chat-message chat-message--assistant streaming">
+              <div class="chat-message__avatar">🤖</div>
+              <div class="chat-message__content">${this.chatStream}</div>
+            </div>
+          ` : nothing}
+        </div>
+        
+        <div class="chat-compose">
+          <label class="field chat-compose__field">
+            <span>Message</span>
+            <textarea
+              .value=${this.chatMessage}
+              ?disabled=${!this.connected}
+              @keydown=${(e: KeyboardEvent) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    this.sendChat();
+                }
+            }}
+              @input=${(e: Event) => this.chatMessage = (e.target as HTMLTextAreaElement).value}
+              placeholder="Type a message... (Enter to send)"
+            ></textarea>
+          </label>
+          <div class="chat-compose__actions">
+            <input
+              class="input input--sm"
+              .value=${this.sessionKey}
+              @input=${(e: Event) => this.sessionKey = (e.target as HTMLInputElement).value}
+              placeholder="Session key"
+              style="width: 150px;"
+            />
+            <button class="btn" ?disabled=${!this.connected} @click=${() => this.newSession()}>
+              New Session
+            </button>
+            <button class="btn primary" ?disabled=${!this.connected || this.chatSending} @click=${() => this.sendChat()}>
+              ${this.chatSending ? "Sending..." : "Send"}
+            </button>
+          </div>
+        </div>
+      </section>
+    `;
+    }
+
+    private renderPresets() {
+        if (this.presetsLoading) {
+            return html`<div class="loading">Loading presets...</div>`;
+        }
+
+        return html`
+      <section class="card">
+        <h2>Model Presets</h2>
+        <p class="muted">Select a preset to switch your model configuration.</p>
+        
+        <div class="presets-grid">
+          ${this.presets.map(preset => html`
+            <div class="preset-card ${preset.id === this.activePresetId ? "active" : ""}" 
+                 @click=${() => this.switchPreset(preset.id)}>
+              <div class="preset-card__header">
+                <span class="preset-card__name">${preset.name}</span>
+                ${preset.id === this.activePresetId ? html`<span class="pill pill--ok">Active</span>` : nothing}
+              </div>
+              <div class="preset-card__main">
+                <span class="preset-card__provider">${preset.provider}</span>
+                <span class="preset-card__model">${preset.model}</span>
+              </div>
+              ${preset.fallbacks?.length ? html`
+                <div class="preset-card__fallbacks">
+                  <span class="label">Fallbacks:</span>
+                  ${preset.fallbacks.map(fb => html`
+                    <span class="preset-card__fallback">${fb.provider}/${fb.model}</span>
+                  `)}
+                </div>
+              ` : nothing}
+            </div>
+          `)}
+        </div>
+        
+        <button class="btn" style="margin-top: 16px;" @click=${() => this.loadPresets()}>
+          Refresh
+        </button>
+      </section>
+    `;
+    }
+
+    private renderUsage() {
+        if (this.usageLoading) {
+            return html`<div class="loading">Loading usage data...</div>`;
+        }
+
+        if (!this.usageData) {
+            return html`
+        <section class="card">
+          <p>No usage data available.</p>
+          <button class="btn" @click=${() => this.loadUsage()}>Load Usage</button>
+        </section>
+      `;
+        }
+
+        const formatNum = (n: number) => n.toLocaleString();
+
+        return html`
+      <section class="card">
+        <h2>Total Usage</h2>
+        <div class="usage-stats">
+          <div class="usage-stat">
+            <span class="usage-stat__value">${formatNum(this.usageData.total.requests)}</span>
+            <span class="usage-stat__label">Requests</span>
+          </div>
+          <div class="usage-stat">
+            <span class="usage-stat__value">${formatNum(this.usageData.total.totalInput)}</span>
+            <span class="usage-stat__label">Input Tokens</span>
+          </div>
+          <div class="usage-stat">
+            <span class="usage-stat__value">${formatNum(this.usageData.total.totalOutput)}</span>
+            <span class="usage-stat__label">Output Tokens</span>
+          </div>
+        </div>
+      </section>
+      
+      <section class="card">
+        <h2>Sessions</h2>
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Session</th>
+              <th>Requests</th>
+              <th>Input</th>
+              <th>Output</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${this.usageData.sessions.map(s => html`
+              <tr>
+                <td><code>${s.sessionKey}</code></td>
+                <td>${formatNum(s.requests)}</td>
+                <td>${formatNum(s.totalInput)}</td>
+                <td>${formatNum(s.totalOutput)}</td>
+              </tr>
+            `)}
+          </tbody>
+        </table>
+        
+        <button class="btn" style="margin-top: 16px;" @click=${() => this.loadUsage()}>
+          Refresh
+        </button>
+      </section>
+    `;
+    }
+
+    private renderConfig() {
+        return html`
+      <section class="card">
+        <h2>Configuration</h2>
+        <p class="muted">Edit the raw JSON configuration.</p>
+        
+        <label class="field">
+          <span>Config JSON</span>
+          <textarea
+            style="min-height: 400px; font-family: monospace;"
+            .value=${this.configRaw}
+            @input=${(e: Event) => this.configRaw = (e.target as HTMLTextAreaElement).value}
+            ?disabled=${this.configLoading}
+          ></textarea>
+        </label>
+        
+        <div class="actions" style="margin-top: 16px;">
+          <button class="btn" ?disabled=${this.configLoading} @click=${() => this.loadConfig()}>
+            ${this.configLoading ? "Loading..." : "Reload"}
+          </button>
+          <button class="btn primary" ?disabled=${this.configSaving} @click=${() => this.saveConfig()}>
+            ${this.configSaving ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </section>
+    `;
+    }
+
+    private renderSessions() {
+        return html`
+      <section class="card">
+        <h2>Sessions</h2>
+        <p class="muted">View and manage active sessions.</p>
+        <p>Coming soon...</p>
+      </section>
+    `;
+    }
+}

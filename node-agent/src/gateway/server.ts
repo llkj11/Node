@@ -8,6 +8,7 @@ import { createToolRunner } from "../tools/runner.js";
 import { createOnboardingWizard } from "./onboarding.js";
 import { buildConfigSchema } from "./config-schema.js";
 import { renderPortal } from "./portal.js";
+import { handleControlUiHttpRequest } from "./control-ui.js";
 import { readConfigFile, writeConfigFile } from "./config-store.js";
 import { getAllSessionUsages, getSessionUsage, getTotalUsage } from "../models/session-usage.js";
 import { resolveActivePreset, listPresets, getPreset } from "../models/preset-resolver.js";
@@ -52,6 +53,14 @@ export function createGatewayServer(options: GatewayOptions): GatewayServer {
           return;
         }
         const url = new URL(req.url, `http://${options.config.gateway.host}`);
+
+        // Serve built control-ui at /ui
+        if (url.pathname === "/ui" || url.pathname.startsWith("/ui/")) {
+          if (handleControlUiHttpRequest(req, res, { basePath: "/ui" })) {
+            return;
+          }
+        }
+
         if (url.pathname === "/" && req.method === "GET") {
           res.writeHead(200, { "Content-Type": "text/html" });
           res.end(renderPortal());

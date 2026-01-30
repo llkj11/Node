@@ -9,7 +9,10 @@
     "install:local": "bash scripts/install.sh",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "test": "node --loader ts-node/esm test/tool-runner.test.ts"
+    "test": "node --loader ts-node/esm test/tool-runner.test.ts",
+    "ui:install": "cd ui && npm install",
+    "ui:dev": "cd ui && npm run dev",
+    "ui:build": "cd ui && npm run build"
   },
   "bin": {
     "node-agent": "dist/cli.js"
