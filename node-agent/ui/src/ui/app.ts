@@ -824,6 +824,15 @@ export class NodeAgentApp extends LitElement {
           <div style="margin-top: 16px;">
             <p><strong>Config Path:</strong> <code>${this.wizardStatus.configPath || "default"}</code></p>
             <p><strong>Config Updated:</strong> ${this.wizardStatus.configUpdated ? "Yes" : "No"}</p>
+            ${this.wizardStatus.selectedProvider ? html`
+              <p><strong>Default Provider:</strong> <code>${this.wizardStatus.selectedProvider}</code></p>
+            ` : nothing}
+            ${this.wizardStatus.selectedModel ? html`
+              <p><strong>Default Model:</strong> <code>${this.wizardStatus.selectedModel}</code></p>
+            ` : nothing}
+            ${Array.isArray(this.wizardStatus.enabledSkills) && this.wizardStatus.enabledSkills.length > 0 ? html`
+              <p><strong>Enabled Skills:</strong> ${(this.wizardStatus.enabledSkills as string[]).join(", ")}</p>
+            ` : nothing}
             ${Array.isArray(this.wizardStatus.profiles) && this.wizardStatus.profiles.length > 0 ? html`
               <p><strong>Active Profiles:</strong></p>
               <ul>
@@ -848,13 +857,15 @@ export class NodeAgentApp extends LitElement {
       return html`
         <section class="card">
           <h2>🧙 Setup Wizard</h2>
-          <p class="muted">Configure providers and sync OAuth credentials from local CLIs.</p>
+          <p class="muted">Configure providers, models, and skills for your agent.</p>
           
           <div style="margin-top: 16px;">
             <p>This wizard will:</p>
             <ul>
               <li>Sync OAuth tokens from Claude CLI, Codex CLI, and gcloud</li>
               <li>Let you pick a default provider and fallbacks</li>
+              <li>Select a default model from the catalog</li>
+              <li>Enable or disable available skills</li>
               <li>Save settings to your config file</li>
             </ul>
           </div>

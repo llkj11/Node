@@ -5,6 +5,7 @@ import JSON5 from "json5";
 import type { Config } from "../config/schema.js";
 import type { AuthProfileManager } from "../models/auth-profiles.js";
 import { expandHome } from "../utils/config.js";
+import { loadSkills } from "../skills/loader.js";
 
 export type WizardStep = {
   id: string;
@@ -46,16 +47,40 @@ type WizardSession = {
     profiles?: Array<{ id: string; provider: string; type: string; label?: string; expiresAt?: number }>;
     configPath?: string;
     configUpdated?: boolean;
+    selectedProvider?: string;
+    selectedFallbacks?: string[];
+    selectedModel?: string;
+    availableSkills?: Array<{ id: string; name: string; description?: string; enabled: boolean }>;
+    enabledSkills?: string[];
   };
 };
 
-const STEP_ORDER = ["auth_sync", "provider_select", "finish"] as const;
+const STEP_ORDER = ["auth_sync", "provider_select", "model_select", "skills_setup", "finish"] as const;
+
 const PROVIDER_LABELS: Record<string, string> = {
   anthropic: "Anthropic (Claude)",
   openai: "OpenAI (Codex/OAI)",
   google: "Google (Gemini)",
   openrouter: "OpenRouter"
 };
+
+const MODEL_CATALOG: Array<{ provider: string; id: string; name: string; contextWindow?: number }> = [
+  // Anthropic
+  { provider: "anthropic", id: "claude-sonnet-4-20250514", name: "Claude Sonnet 4", contextWindow: 200000 },
+  { provider: "anthropic", id: "claude-opus-4-20250514", name: "Claude Opus 4", contextWindow: 200000 },
+  { provider: "anthropic", id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet", contextWindow: 200000 },
+  // OpenAI
+  { provider: "openai", id: "gpt-4.1", name: "GPT-4.1", contextWindow: 1000000 },
+  { provider: "openai", id: "o3", name: "o3 (Reasoning)", contextWindow: 200000 },
+  { provider: "openai", id: "gpt-4o", name: "GPT-4o", contextWindow: 128000 },
+  // Google
+  { provider: "google", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", contextWindow: 2000000 },
+  { provider: "google", id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", contextWindow: 1000000 },
+  { provider: "google", id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", contextWindow: 1000000 },
+  // OpenRouter
+  { provider: "openrouter", id: "openai/gpt-4o", name: "GPT-4o (via OpenRouter)", contextWindow: 128000 },
+  { provider: "openrouter", id: "anthropic/claude-3.5-sonnet", name: "Claude 3.5 Sonnet (via OpenRouter)", contextWindow: 200000 },
+];
 
 export function createOnboardingWizard(options: {
   config: Config;
@@ -78,6 +103,22 @@ export function createOnboardingWizard(options: {
         session.data.profiles = options.authManager.listProfiles();
       }
       session.data.configPath = resolveConfigPath(options.config);
+
+      // Load available skills
+      const skillDirs = options.config.skills?.loadDirs ?? ["~/.node-agent/skills", "./skills"];
+      const expandedDirs = skillDirs.map(d => expandHome(d));
+      try {
+        const skills = await loadSkills(expandedDirs, {});
+        session.data.availableSkills = skills.map(s => ({
+          id: s.id,
+          name: s.metadata.name ?? s.id,
+          description: s.metadata.description,
+          enabled: true
+        }));
+      } catch {
+        session.data.availableSkills = [];
+      }
+
       sessions.set(session.id, session);
       return buildResponse(session, options.config, options.authManager);
     },
@@ -89,17 +130,32 @@ export function createOnboardingWizard(options: {
       session.updatedAt = Date.now();
       const stepId = STEP_ORDER[session.stepIndex];
 
+      // Handle answer for current step
       if (stepId === "provider_select") {
         const selection = normalizeProviderSelection(answer?.value);
-        if (selection.defaultProvider || selection.fallbackProviders.length) {
-          const result = updateConfigFile(options.config, selection.defaultProvider, selection.fallbackProviders);
-          session.data.configPath = result.path;
-          session.data.configUpdated = result.updated;
-        }
+        session.data.selectedProvider = selection.defaultProvider;
+        session.data.selectedFallbacks = selection.fallbackProviders;
+      } else if (stepId === "model_select") {
+        const selection = normalizeModelSelection(answer?.value);
+        session.data.selectedModel = selection.model;
+      } else if (stepId === "skills_setup") {
+        const selection = normalizeSkillsSelection(answer?.value);
+        session.data.enabledSkills = selection.enabledSkills;
       }
 
       session.stepIndex += 1;
       if (session.stepIndex >= STEP_ORDER.length) {
+        // Apply all changes to config
+        const result = updateConfigFile(
+          options.config,
+          session.data.selectedProvider,
+          session.data.selectedFallbacks,
+          session.data.selectedModel,
+          session.data.enabledSkills
+        );
+        session.data.configPath = result.path;
+        session.data.configUpdated = result.updated;
+
         sessions.delete(session.id);
         return {
           sessionId: session.id,
@@ -156,7 +212,7 @@ function buildStep(
     return {
       id: "auth_sync",
       type: "info",
-      title: "OAuth discovery",
+      title: "OAuth Discovery",
       description:
         "Synced OAuth credentials from local CLIs (Claude, Codex, gcloud). If nothing was found, log in with the CLI and re-run the wizard.",
       summary: {
@@ -180,7 +236,7 @@ function buildStep(
     return {
       id: "provider_select",
       type: "form",
-      title: "Pick default provider",
+      title: "Pick Default Provider",
       description: "Choose the default provider and optional fallbacks.",
       options,
       fields: [
@@ -200,10 +256,91 @@ function buildStep(
     };
   }
 
+  if (stepId === "model_select") {
+    const profiles = session.data.profiles ?? authManager?.listProfiles() ?? [];
+    const profileProviders = new Set(profiles.map(p => p.provider.toLowerCase()));
+    const selectedProvider = session.data.selectedProvider;
+
+    // Filter models to show those for selected provider first, then others
+    const models = MODEL_CATALOG.map((m) => {
+      const hasAuth = profileProviders.has(m.provider) || hasInlineAuth(config, m.provider);
+      const isPreferred = m.provider === selectedProvider;
+      return {
+        value: `${m.provider}/${m.id}`,
+        label: m.name,
+        available: hasAuth,
+        note: m.contextWindow ? `${Math.round(m.contextWindow / 1000)}K context` : "",
+        preferred: isPreferred
+      };
+    }).sort((a, b) => {
+      if (a.preferred && !b.preferred) return -1;
+      if (!a.preferred && b.preferred) return 1;
+      if (a.available && !b.available) return -1;
+      if (!a.available && b.available) return 1;
+      return 0;
+    });
+
+    return {
+      id: "model_select",
+      type: "form",
+      title: "Select Default Model",
+      description: "Choose the model to use by default. Models from your selected provider are shown first.",
+      options: models,
+      fields: [
+        {
+          id: "model",
+          label: "Default model",
+          type: "select",
+          options: models
+        }
+      ]
+    };
+  }
+
+  if (stepId === "skills_setup") {
+    const skills = session.data.availableSkills ?? [];
+
+    if (skills.length === 0) {
+      return {
+        id: "skills_setup",
+        type: "info",
+        title: "Skills Setup",
+        description: "No skills found. You can add skills to ~/.node-agent/skills/ or ./skills/ directories.",
+        summary: {
+          skillsFound: 0,
+          hint: "Skills are markdown files with YAML frontmatter that extend agent capabilities."
+        }
+      };
+    }
+
+    const options = skills.map((s) => ({
+      value: s.id,
+      label: s.name,
+      available: true,
+      note: s.description ?? ""
+    }));
+
+    return {
+      id: "skills_setup",
+      type: "form",
+      title: "Enable Skills",
+      description: `Found ${skills.length} skill(s). Select which ones to enable.`,
+      options,
+      fields: [
+        {
+          id: "enabledSkills",
+          label: "Enabled skills",
+          type: "multi-select",
+          options
+        }
+      ]
+    };
+  }
+
   return {
     id: "finish",
     type: "summary",
-    title: "Onboarding complete",
+    title: "Onboarding Complete",
     description: "Restart the agent if config values were updated.",
     summary: buildSummary(session)
   };
@@ -213,7 +350,10 @@ function buildSummary(session: WizardSession): Record<string, unknown> {
   return {
     configPath: session.data.configPath,
     configUpdated: session.data.configUpdated ?? false,
-    profiles: session.data.profiles ?? []
+    profiles: session.data.profiles ?? [],
+    selectedProvider: session.data.selectedProvider,
+    selectedModel: session.data.selectedModel,
+    enabledSkills: session.data.enabledSkills ?? []
   };
 }
 
@@ -265,6 +405,32 @@ function normalizeProviderSelection(value: unknown): {
   return { defaultProvider, fallbackProviders };
 }
 
+function normalizeModelSelection(value: unknown): { model?: string } {
+  if (typeof value === "string") {
+    return { model: value };
+  }
+  if (!value || typeof value !== "object") {
+    return {};
+  }
+  const record = value as Record<string, unknown>;
+  const model = typeof record.model === "string" ? record.model : undefined;
+  return { model };
+}
+
+function normalizeSkillsSelection(value: unknown): { enabledSkills: string[] } {
+  if (Array.isArray(value)) {
+    return { enabledSkills: value.filter(v => typeof v === "string") as string[] };
+  }
+  if (!value || typeof value !== "object") {
+    return { enabledSkills: [] };
+  }
+  const record = value as Record<string, unknown>;
+  const enabledSkills = Array.isArray(record.enabledSkills)
+    ? record.enabledSkills.filter(v => typeof v === "string") as string[]
+    : [];
+  return { enabledSkills };
+}
+
 function resolveConfigPath(config: Config): string {
   const envPath = process.env.NODE_AGENT_CONFIG;
   if (envPath && envPath.trim()) return expandHome(envPath.trim());
@@ -274,7 +440,9 @@ function resolveConfigPath(config: Config): string {
 function updateConfigFile(
   config: Config,
   defaultProvider?: string,
-  fallbackProviders?: string[]
+  fallbackProviders?: string[],
+  defaultModel?: string,
+  enabledSkills?: string[]
 ): { updated: boolean; path: string } {
   const configPath = resolveConfigPath(config);
   let data: Record<string, unknown> = {};
@@ -294,7 +462,28 @@ function updateConfigFile(
   if (fallbackProviders && fallbackProviders.length) {
     models.fallbackProviders = fallbackProviders;
   }
+
+  // Update default preset with selected model
+  if (defaultModel) {
+    const presets = (models.presets && typeof models.presets === "object" ? models.presets : {}) as Record<string, unknown>;
+    const defaultPreset = (presets.default && typeof presets.default === "object" ? presets.default : {}) as Record<string, unknown>;
+    const [modelProvider, modelId] = defaultModel.split("/");
+    if (modelProvider && modelId) {
+      defaultPreset.provider = modelProvider;
+      defaultPreset.model = modelId;
+      presets.default = defaultPreset;
+      models.presets = presets;
+    }
+  }
+
   data.models = models;
+
+  // Update skills config
+  if (enabledSkills && enabledSkills.length > 0) {
+    const skills = (data.skills && typeof data.skills === "object" ? data.skills : {}) as Record<string, unknown>;
+    skills.enabled = enabledSkills;
+    data.skills = skills;
+  }
 
   try {
     const dir = path.dirname(configPath);
