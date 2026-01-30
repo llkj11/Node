@@ -136,6 +136,11 @@ export class AuthProfileManager {
     if (providerConfig.apiKeys && providerConfig.apiKeys.some((key) => substituteEnvVars(key || "").trim())) {
       return true;
     }
+    // Sync external credentials first (synchronously check if we can sync)
+    if (this.syncExternal && Date.now() - this.lastExternalSync >= this.externalSyncCooldownMs) {
+      this.syncExternalCredentials();
+      this.lastExternalSync = Date.now();
+    }
     const normalizedProvider = provider.toLowerCase();
     const fileProfiles = this.fileProfilesByProvider.get(normalizedProvider) ?? [];
     return fileProfiles.length > 0;
