@@ -113,7 +113,14 @@ export const DEFAULT_CONFIG: Config = {
     denyTools: []
   },
   sessions: {
-    dir: ""
+    dir: "",
+    sharedSession: true,
+    compaction: {
+      enabled: true,
+      maxTokens: 100000,
+      keepLastMessages: 30,
+      useSummarization: true
+    }
   },
   memory: {
     dir: "",

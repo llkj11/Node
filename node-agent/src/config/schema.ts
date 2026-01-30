@@ -118,6 +118,19 @@ export type Config = {
   };
   sessions: {
     dir: string;
+    /** Use single shared session for all inputs (WhatsApp, UI, etc.) */
+    sharedSession: boolean;
+    /** Compaction settings */
+    compaction: {
+      /** Enable automatic compaction */
+      enabled: boolean;
+      /** Max estimated tokens before triggering compaction */
+      maxTokens: number;
+      /** Number of recent messages to keep after compaction */
+      keepLastMessages: number;
+      /** Use LLM to summarize dropped messages */
+      useSummarization: boolean;
+    };
   };
   memory: {
     dir: string;
