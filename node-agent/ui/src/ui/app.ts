@@ -45,6 +45,31 @@ type SessionStats = {
   compactionCount?: number;
 };
 
+type WizardField = {
+  id: string;
+  label: string;
+  type: string;
+  options?: Array<{ value: string; label: string; available?: boolean; note?: string }>;
+};
+
+type WizardStep = {
+  id: string;
+  type: "info" | "form" | "summary";
+  title: string;
+  description?: string;
+  options?: Array<{ value: string; label: string; available?: boolean; note?: string }>;
+  fields?: WizardField[];
+  summary?: Record<string, unknown>;
+};
+
+type WizardResponse = {
+  sessionId: string;
+  done: boolean;
+  step?: WizardStep;
+  status?: Record<string, unknown>;
+  error?: string;
+};
+
 @customElement("node-agent-app")
 export class NodeAgentApp extends LitElement {
   @state() settings: UiSettings = loadSettings();
@@ -81,6 +106,14 @@ export class NodeAgentApp extends LitElement {
   @state() sessionStats: SessionStats | null = null;
   @state() sessionStatsLoading = false;
   @state() sessionCompacting = false;
+
+  // Setup wizard state
+  @state() wizardSessionId: string | null = null;
+  @state() wizardStep: WizardStep | null = null;
+  @state() wizardLoading = false;
+  @state() wizardDone = false;
+  @state() wizardStatus: Record<string, unknown> | null = null;
+  @state() wizardFormValues: Record<string, unknown> = {};
 
   client: GatewayBrowserClient | null = null;
   basePath = "";
@@ -439,6 +472,8 @@ export class NodeAgentApp extends LitElement {
         return this.renderConfig();
       case "sessions":
         return this.renderSessions();
+      case "setup":
+        return this.renderSetup();
       default:
         return html`<div>Unknown tab</div>`;
     }
@@ -691,6 +726,325 @@ export class NodeAgentApp extends LitElement {
           </button>
         </div>
       </section>
+    `;
+  }
+
+  // Wizard methods
+  private async startWizard() {
+    this.wizardLoading = true;
+    this.wizardDone = false;
+    this.wizardStatus = null;
+    this.wizardFormValues = {};
+
+    try {
+      const res = await fetch(`${this.basePath}/wizard/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      });
+      const data = await res.json() as WizardResponse;
+
+      this.wizardSessionId = data.sessionId;
+      if (data.done) {
+        this.wizardDone = true;
+        this.wizardStatus = data.status ?? null;
+        this.wizardStep = null;
+      } else {
+        this.wizardStep = data.step ?? null;
+      }
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.wizardLoading = false;
+    }
+  }
+
+  private async wizardNext() {
+    if (!this.wizardSessionId) return;
+
+    this.wizardLoading = true;
+    try {
+      const res = await fetch(`${this.basePath}/wizard/next`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: this.wizardSessionId,
+          answer: this.wizardStep?.id ? {
+            stepId: this.wizardStep.id,
+            value: this.wizardFormValues
+          } : undefined
+        })
+      });
+      const data = await res.json() as WizardResponse;
+
+      if (data.done) {
+        this.wizardDone = true;
+        this.wizardStatus = data.status ?? null;
+        this.wizardStep = null;
+        this.wizardSessionId = null;
+      } else {
+        this.wizardStep = data.step ?? null;
+        this.wizardFormValues = {};
+      }
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.wizardLoading = false;
+    }
+  }
+
+  private async cancelWizard() {
+    if (!this.wizardSessionId) return;
+
+    try {
+      await fetch(`${this.basePath}/wizard/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: this.wizardSessionId })
+      });
+    } catch {
+      // Ignore errors on cancel
+    }
+
+    this.wizardSessionId = null;
+    this.wizardStep = null;
+    this.wizardDone = false;
+    this.wizardStatus = null;
+    this.wizardFormValues = {};
+  }
+
+  private renderSetup() {
+    // If wizard is done, show completion
+    if (this.wizardDone && this.wizardStatus) {
+      return html`
+        <section class="card">
+          <h2>✅ Setup Complete</h2>
+          <p class="muted">Your agent is configured and ready to use.</p>
+          
+          <div style="margin-top: 16px;">
+            <p><strong>Config Path:</strong> <code>${this.wizardStatus.configPath || "default"}</code></p>
+            <p><strong>Config Updated:</strong> ${this.wizardStatus.configUpdated ? "Yes" : "No"}</p>
+            ${Array.isArray(this.wizardStatus.profiles) && this.wizardStatus.profiles.length > 0 ? html`
+              <p><strong>Active Profiles:</strong></p>
+              <ul>
+                ${(this.wizardStatus.profiles as Array<{ id: string; provider: string; type: string }>).map(p => html`
+                  <li><code>${p.provider}</code> - ${p.type} (${p.id})</li>
+                `)}
+              </ul>
+            ` : html`<p class="muted">No OAuth profiles configured.</p>`}
+          </div>
+          
+          <div class="actions" style="margin-top: 16px;">
+            <button class="btn primary" @click=${() => { this.wizardDone = false; this.wizardStatus = null; }}>
+              Run Again
+            </button>
+          </div>
+        </section>
+      `;
+    }
+
+    // If no wizard session, show start button
+    if (!this.wizardSessionId || !this.wizardStep) {
+      return html`
+        <section class="card">
+          <h2>🧙 Setup Wizard</h2>
+          <p class="muted">Configure providers and sync OAuth credentials from local CLIs.</p>
+          
+          <div style="margin-top: 16px;">
+            <p>This wizard will:</p>
+            <ul>
+              <li>Sync OAuth tokens from Claude CLI, Codex CLI, and gcloud</li>
+              <li>Let you pick a default provider and fallbacks</li>
+              <li>Save settings to your config file</li>
+            </ul>
+          </div>
+          
+          <div class="actions" style="margin-top: 16px;">
+            <button 
+              class="btn primary" 
+              ?disabled=${this.wizardLoading}
+              @click=${() => this.startWizard()}
+            >
+              ${this.wizardLoading ? "Starting..." : "Start Setup"}
+            </button>
+          </div>
+        </section>
+      `;
+    }
+
+    // Render current step
+    return this.renderWizardStep();
+  }
+
+  private renderWizardStep() {
+    const step = this.wizardStep!;
+
+    return html`
+      <section class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <h2>${step.title}</h2>
+          <button class="btn btn--sm" @click=${() => this.cancelWizard()}>Cancel</button>
+        </div>
+        ${step.description ? html`<p class="muted">${step.description}</p>` : nothing}
+        
+        <div style="margin-top: 16px;">
+          ${step.type === "info" ? this.renderWizardInfo(step) : nothing}
+          ${step.type === "form" ? this.renderWizardForm(step) : nothing}
+          ${step.type === "summary" ? this.renderWizardSummary(step) : nothing}
+        </div>
+        
+        <div class="actions" style="margin-top: 16px;">
+          <button 
+            class="btn primary" 
+            ?disabled=${this.wizardLoading}
+            @click=${() => this.wizardNext()}
+          >
+            ${this.wizardLoading ? "Processing..." : step.type === "summary" ? "Finish" : "Next"}
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  private renderWizardInfo(step: WizardStep) {
+    const summary = step.summary ?? {};
+    const profiles = Array.isArray(summary.profiles) ? summary.profiles as Array<{ id: string; provider: string; type: string; label?: string }> : [];
+    const updated = Array.isArray(summary.updated) ? summary.updated as string[] : [];
+    const skipped = Array.isArray(summary.skipped) ? summary.skipped as string[] : [];
+
+    return html`
+      <div class="wizard-info">
+        ${updated.length > 0 ? html`
+          <div class="callout success" style="margin-bottom: 12px;">
+            <strong>Synced:</strong> ${updated.join(", ")}
+          </div>
+        ` : nothing}
+        
+        ${skipped.length > 0 ? html`
+          <div class="callout" style="margin-bottom: 12px;">
+            <strong>Skipped:</strong> ${skipped.join(", ")}
+          </div>
+        ` : nothing}
+        
+        ${profiles.length > 0 ? html`
+          <h3>Available Profiles</h3>
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Type</th>
+                <th>ID</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${profiles.map(p => html`
+                <tr>
+                  <td><strong>${p.provider}</strong></td>
+                  <td>${p.type}</td>
+                  <td><code>${p.id.slice(0, 8)}...</code></td>
+                </tr>
+              `)}
+            </tbody>
+          </table>
+        ` : html`
+          <p class="muted">No OAuth profiles found. Log in with a CLI first:</p>
+          <pre style="background: var(--bg-secondary); padding: 12px; border-radius: 8px;">
+# Claude CLI
+claude auth login
+
+# Codex CLI (OpenAI)
+codex auth login
+
+# Google Cloud
+gcloud auth login
+          </pre>
+        `}
+      </div>
+    `;
+  }
+
+  private renderWizardForm(step: WizardStep) {
+    const fields = step.fields ?? [];
+
+    return html`
+      <div class="wizard-form">
+        ${fields.map(field => html`
+          <label class="field" style="margin-bottom: 16px;">
+            <span>${field.label}</span>
+            ${field.type === "select" ? html`
+              <select 
+                class="input"
+                @change=${(e: Event) => {
+          this.wizardFormValues = {
+            ...this.wizardFormValues,
+            [field.id]: (e.target as HTMLSelectElement).value
+          };
+        }}
+              >
+                <option value="">Select...</option>
+                ${(field.options ?? []).map(opt => html`
+                  <option 
+                    value=${opt.value} 
+                    ?disabled=${opt.available === false}
+                  >
+                    ${opt.label}${opt.available === false ? " (not available)" : ""}
+                  </option>
+                `)}
+              </select>
+              ${field.options?.find(o => o.note) ? html`
+                <small class="muted">${field.options.find(o => o.note)?.note}</small>
+              ` : nothing}
+            ` : nothing}
+            ${field.type === "multi-select" ? html`
+              <div class="checkbox-group">
+                ${(field.options ?? []).map(opt => html`
+                  <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; margin: 4px 0;">
+                    <input 
+                      type="checkbox" 
+                      .value=${opt.value}
+                      ?disabled=${opt.available === false}
+                      @change=${(e: Event) => {
+            const checked = (e.target as HTMLInputElement).checked;
+            const current = (this.wizardFormValues[field.id] as string[]) ?? [];
+            this.wizardFormValues = {
+              ...this.wizardFormValues,
+              [field.id]: checked
+                ? [...current, opt.value]
+                : current.filter(v => v !== opt.value)
+            };
+          }}
+                    />
+                    ${opt.label}${opt.available === false ? " (not available)" : ""}
+                  </label>
+                `)}
+              </div>
+            ` : nothing}
+          </label>
+        `)}
+      </div>
+    `;
+  }
+
+  private renderWizardSummary(step: WizardStep) {
+    const summary = step.summary ?? {};
+
+    return html`
+      <div class="wizard-summary">
+        <div class="callout success">
+          <strong>Configuration complete!</strong>
+          ${summary.configUpdated ? html`<p>Config file has been updated.</p>` : nothing}
+        </div>
+        
+        ${summary.configPath ? html`
+          <p style="margin-top: 12px;">
+            <strong>Config:</strong> <code>${summary.configPath}</code>
+          </p>
+        ` : nothing}
+        
+        <p class="muted" style="margin-top: 12px;">
+          Restart the agent to apply any configuration changes.
+        </p>
+      </div>
     `;
   }
 }

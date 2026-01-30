@@ -1,10 +1,10 @@
 export const TAB_GROUPS = [
     { label: "Chat", tabs: ["chat"] },
     { label: "Control", tabs: ["sessions", "usage"] },
-    { label: "Settings", tabs: ["presets", "config"] },
+    { label: "Settings", tabs: ["presets", "config", "setup"] },
 ] as const;
 
-export type Tab = "chat" | "sessions" | "usage" | "presets" | "config";
+export type Tab = "chat" | "sessions" | "usage" | "presets" | "config" | "setup";
 
 const TAB_PATHS: Record<Tab, string> = {
     chat: "/chat",
@@ -12,6 +12,7 @@ const TAB_PATHS: Record<Tab, string> = {
     usage: "/usage",
     presets: "/presets",
     config: "/config",
+    setup: "/setup",
 };
 
 const PATH_TO_TAB = new Map(
@@ -71,6 +72,8 @@ export function iconForTab(tab: Tab): string {
             return "🎛️";
         case "config":
             return "⚙️";
+        case "setup":
+            return "🧙";
         default:
             return "📁";
     }
@@ -88,6 +91,8 @@ export function titleForTab(tab: Tab): string {
             return "Presets";
         case "config":
             return "Config";
+        case "setup":
+            return "Setup";
         default:
             return "Control";
     }
@@ -105,6 +110,8 @@ export function subtitleForTab(tab: Tab): string {
             return "Switch between model presets.";
         case "config":
             return "Edit configuration safely.";
+        case "setup":
+            return "Configure providers and sync credentials.";
         default:
             return "";
     }
