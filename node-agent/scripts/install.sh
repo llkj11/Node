@@ -32,3 +32,6 @@ chmod +x "${BIN_DIR}/node-agent"
 
 echo "[node-agent] installed CLI: ${BIN_DIR}/node-agent"
 echo "[node-agent] ensure ${BIN_DIR} is in your PATH"
+
+echo "[node-agent] installing gateway daemon..."
+node "${ROOT}/dist/cli.js" gateway install
