@@ -7,284 +7,326 @@ import { resolveTheme, applyTheme, type ThemeMode, type ResolvedTheme } from "./
 import { type Tab, TAB_GROUPS, pathForTab, tabFromPath, iconForTab, titleForTab, subtitleForTab, normalizeBasePath } from "./navigation";
 
 declare global {
-    interface Window {
-        __NODE_AGENT_CONTROL_UI_BASE_PATH__?: string;
-        __NODE_AGENT_ASSISTANT_NAME__?: string;
-    }
+  interface Window {
+    __NODE_AGENT_CONTROL_UI_BASE_PATH__?: string;
+    __NODE_AGENT_ASSISTANT_NAME__?: string;
+  }
 }
 
 type Preset = {
-    id: string;
-    name: string;
-    provider: string;
-    model: string;
-    fallbacks: Array<{ provider: string; model: string }>;
-    isActive?: boolean;
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  fallbacks: Array<{ provider: string; model: string }>;
+  isActive?: boolean;
 };
 
 type UsageData = {
-    sessions: Array<{
-        sessionKey: string;
-        requests: number;
-        totalInput: number;
-        totalOutput: number;
-    }>;
-    total: {
-        requests: number;
-        totalInput: number;
-        totalOutput: number;
-    };
+  sessions: Array<{
+    sessionKey: string;
+    requests: number;
+    totalInput: number;
+    totalOutput: number;
+  }>;
+  total: {
+    requests: number;
+    totalInput: number;
+    totalOutput: number;
+  };
+};
+
+type SessionStats = {
+  enabled: boolean;
+  sessionKey?: string;
+  messageCount?: number;
+  estimatedTokens?: number;
+  lastCompactionAt?: number | null;
+  compactionCount?: number;
 };
 
 @customElement("node-agent-app")
 export class NodeAgentApp extends LitElement {
-    @state() settings: UiSettings = loadSettings();
-    @state() tab: Tab = "chat";
-    @state() connected = false;
-    @state() theme: ThemeMode = this.settings.theme ?? "system";
-    @state() themeResolved: ResolvedTheme = "dark";
-    @state() lastError: string | null = null;
+  @state() settings: UiSettings = loadSettings();
+  @state() tab: Tab = "chat";
+  @state() connected = false;
+  @state() theme: ThemeMode = this.settings.theme ?? "system";
+  @state() themeResolved: ResolvedTheme = "dark";
+  @state() lastError: string | null = null;
 
-    // Chat state
-    @state() sessionKey = this.settings.sessionKey;
-    @state() chatLoading = false;
-    @state() chatSending = false;
-    @state() chatMessage = "";
-    @state() chatMessages: unknown[] = [];
-    @state() chatStream: string | null = null;
+  // Chat state
+  @state() sessionKey = this.settings.sessionKey;
+  @state() chatLoading = false;
+  @state() chatSending = false;
+  @state() chatMessage = "";
+  @state() chatMessages: unknown[] = [];
+  @state() chatStream: string | null = null;
 
-    // Presets state
-    @state() presetsLoading = false;
-    @state() presets: Preset[] = [];
-    @state() activePresetId: string | null = null;
-    @state() presetsSwitching = false;
+  // Presets state
+  @state() presetsLoading = false;
+  @state() presets: Preset[] = [];
+  @state() activePresetId: string | null = null;
+  @state() presetsSwitching = false;
 
-    // Usage state
-    @state() usageLoading = false;
-    @state() usageData: UsageData | null = null;
+  // Usage state
+  @state() usageLoading = false;
+  @state() usageData: UsageData | null = null;
 
-    // Config state
-    @state() configLoading = false;
-    @state() configRaw = "{}";
-    @state() configSaving = false;
+  // Config state
+  @state() configLoading = false;
+  @state() configRaw = "{}";
+  @state() configSaving = false;
 
-    client: GatewayBrowserClient | null = null;
-    basePath = "";
+  // Session stats
+  @state() sessionStats: SessionStats | null = null;
+  @state() sessionStatsLoading = false;
+  @state() sessionCompacting = false;
 
-    createRenderRoot() {
-        return this;
+  client: GatewayBrowserClient | null = null;
+  basePath = "";
+
+  createRenderRoot() {
+    return this;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+
+    // Resolve base path from injected config
+    this.basePath = normalizeBasePath(window.__NODE_AGENT_CONTROL_UI_BASE_PATH__ ?? "");
+
+    // Apply theme
+    this.themeResolved = resolveTheme(this.theme);
+    applyTheme(this.themeResolved);
+
+    // Parse initial tab from URL
+    const tab = tabFromPath(window.location.pathname, this.basePath);
+    if (tab) this.tab = tab;
+
+    // Connect to gateway
+    this.connectGateway();
+
+    // Handle browser navigation
+    window.addEventListener("popstate", this.handlePopState);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener("popstate", this.handlePopState);
+    this.client?.close();
+  }
+
+  private handlePopState = () => {
+    const tab = tabFromPath(window.location.pathname, this.basePath);
+    if (tab && tab !== this.tab) {
+      this.tab = tab;
+      this.loadTabData();
     }
+  };
 
-    connectedCallback() {
-        super.connectedCallback();
+  private connectGateway() {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${protocol}//${window.location.host}${this.basePath}/ws`;
 
-        // Resolve base path from injected config
-        this.basePath = normalizeBasePath(window.__NODE_AGENT_CONTROL_UI_BASE_PATH__ ?? "");
+    this.client = createGatewayClient(wsUrl);
 
-        // Apply theme
-        this.themeResolved = resolveTheme(this.theme);
-        applyTheme(this.themeResolved);
+    this.client.onOpen(() => {
+      this.connected = true;
+      this.lastError = null;
+      this.loadTabData();
+    });
 
-        // Parse initial tab from URL
-        const tab = tabFromPath(window.location.pathname, this.basePath);
-        if (tab) this.tab = tab;
+    this.client.onClose(() => {
+      this.connected = false;
+      // Attempt reconnect after 3s
+      setTimeout(() => this.connectGateway(), 3000);
+    });
 
-        // Connect to gateway
-        this.connectGateway();
-
-        // Handle browser navigation
-        window.addEventListener("popstate", this.handlePopState);
-    }
-
-    disconnectedCallback() {
-        super.disconnectedCallback();
-        window.removeEventListener("popstate", this.handlePopState);
-        this.client?.close();
-    }
-
-    private handlePopState = () => {
-        const tab = tabFromPath(window.location.pathname, this.basePath);
-        if (tab && tab !== this.tab) {
-            this.tab = tab;
-            this.loadTabData();
+    this.client.onMessage((msg) => {
+      if (msg.type === "chat.stream") {
+        this.chatStream = (this.chatStream ?? "") + msg.text;
+      } else if (msg.type === "chat.complete") {
+        if (this.chatStream) {
+          this.chatMessages = [...this.chatMessages, { role: "assistant", content: this.chatStream }];
         }
-    };
+        this.chatStream = null;
+        this.chatSending = false;
+      }
+    });
+  }
 
-    private connectGateway() {
-        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const wsUrl = `${protocol}//${window.location.host}${this.basePath}/ws`;
-
-        this.client = createGatewayClient(wsUrl);
-
-        this.client.onOpen(() => {
-            this.connected = true;
-            this.lastError = null;
-            this.loadTabData();
-        });
-
-        this.client.onClose(() => {
-            this.connected = false;
-            // Attempt reconnect after 3s
-            setTimeout(() => this.connectGateway(), 3000);
-        });
-
-        this.client.onMessage((msg) => {
-            if (msg.type === "chat.stream") {
-                this.chatStream = (this.chatStream ?? "") + msg.text;
-            } else if (msg.type === "chat.complete") {
-                if (this.chatStream) {
-                    this.chatMessages = [...this.chatMessages, { role: "assistant", content: this.chatStream }];
-                }
-                this.chatStream = null;
-                this.chatSending = false;
-            }
-        });
+  private async loadTabData() {
+    switch (this.tab) {
+      case "presets":
+        await this.loadPresets();
+        break;
+      case "usage":
+        await this.loadUsage();
+        break;
+      case "config":
+        await this.loadConfig();
+        break;
+      case "sessions":
+        await this.loadSessionStats();
+        break;
     }
+  }
 
-    private async loadTabData() {
-        switch (this.tab) {
-            case "presets":
-                await this.loadPresets();
-                break;
-            case "usage":
-                await this.loadUsage();
-                break;
-            case "config":
-                await this.loadConfig();
-                break;
-        }
+  private setTab(next: Tab) {
+    if (next === this.tab) return;
+    this.tab = next;
+    const path = pathForTab(next, this.basePath);
+    window.history.pushState({}, "", path);
+    this.loadTabData();
+  }
+
+  private applySettings(next: UiSettings) {
+    this.settings = next;
+    saveSettings(next);
+  }
+
+  private setTheme(mode: ThemeMode) {
+    this.theme = mode;
+    this.themeResolved = resolveTheme(mode);
+    applyTheme(this.themeResolved);
+    this.applySettings({ ...this.settings, theme: mode });
+  }
+
+  // Chat methods
+  private async sendChat() {
+    if (!this.chatMessage.trim() || this.chatSending) return;
+
+    const message = this.chatMessage.trim();
+    this.chatMessages = [...this.chatMessages, { role: "user", content: message }];
+    this.chatMessage = "";
+    this.chatSending = true;
+    this.chatStream = "";
+
+    try {
+      const res = await fetch(`${this.basePath}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [{ role: "user", content: message }],
+          sessionKey: this.sessionKey,
+          stream: false,
+        }),
+      });
+      const data = await res.json();
+      if (data.response) {
+        this.chatMessages = [...this.chatMessages, { role: "assistant", content: data.response }];
+      }
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.chatSending = false;
+      this.chatStream = null;
     }
+  }
 
-    private setTab(next: Tab) {
-        if (next === this.tab) return;
-        this.tab = next;
-        const path = pathForTab(next, this.basePath);
-        window.history.pushState({}, "", path);
-        this.loadTabData();
+  private newSession() {
+    this.sessionKey = `session_${Date.now()}`;
+    this.chatMessages = [];
+    this.applySettings({ ...this.settings, sessionKey: this.sessionKey });
+  }
+
+  // Presets methods
+  private async loadPresets() {
+    this.presetsLoading = true;
+    try {
+      const data = await fetchJson<{ presets: Preset[]; activePreset: string }>(`${this.basePath}/presets`);
+      this.presets = data.presets;
+      this.activePresetId = data.activePreset;
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.presetsLoading = false;
     }
+  }
 
-    private applySettings(next: UiSettings) {
-        this.settings = next;
-        saveSettings(next);
+  private async switchPreset(presetId: string) {
+    if (presetId === this.activePresetId || this.presetsSwitching) return;
+
+    this.presetsSwitching = true;
+    try {
+      await putJson(`${this.basePath}/presets/active`, { preset: presetId });
+      this.activePresetId = presetId;
+      this.presets = this.presets.map(p => ({ ...p, isActive: p.id === presetId }));
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.presetsSwitching = false;
     }
+  }
 
-    private setTheme(mode: ThemeMode) {
-        this.theme = mode;
-        this.themeResolved = resolveTheme(mode);
-        applyTheme(this.themeResolved);
-        this.applySettings({ ...this.settings, theme: mode });
+  // Usage methods
+  private async loadUsage() {
+    this.usageLoading = true;
+    try {
+      this.usageData = await fetchJson<UsageData>(`${this.basePath}/usage`);
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.usageLoading = false;
     }
+  }
 
-    // Chat methods
-    private async sendChat() {
-        if (!this.chatMessage.trim() || this.chatSending) return;
-
-        const message = this.chatMessage.trim();
-        this.chatMessages = [...this.chatMessages, { role: "user", content: message }];
-        this.chatMessage = "";
-        this.chatSending = true;
-        this.chatStream = "";
-
-        try {
-            const res = await fetch(`${this.basePath}/chat`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    messages: [{ role: "user", content: message }],
-                    sessionKey: this.sessionKey,
-                    stream: false,
-                }),
-            });
-            const data = await res.json();
-            if (data.reply) {
-                this.chatMessages = [...this.chatMessages, { role: "assistant", content: data.reply }];
-            }
-        } catch (err) {
-            this.lastError = String(err);
-        } finally {
-            this.chatSending = false;
-            this.chatStream = null;
-        }
+  // Config methods
+  private async loadConfig() {
+    this.configLoading = true;
+    try {
+      const data = await fetchJson<{ config: unknown }>(`${this.basePath}/config`);
+      this.configRaw = JSON.stringify(data.config, null, 2);
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.configLoading = false;
     }
+  }
 
-    private newSession() {
-        this.sessionKey = `session_${Date.now()}`;
-        this.chatMessages = [];
-        this.applySettings({ ...this.settings, sessionKey: this.sessionKey });
+  private async saveConfig() {
+    this.configSaving = true;
+    try {
+      const config = JSON.parse(this.configRaw);
+      await fetch(`${this.basePath}/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config }),
+      });
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.configSaving = false;
     }
+  }
 
-    // Presets methods
-    private async loadPresets() {
-        this.presetsLoading = true;
-        try {
-            const data = await fetchJson<{ presets: Preset[]; activePreset: string }>(`${this.basePath}/presets`);
-            this.presets = data.presets;
-            this.activePresetId = data.activePreset;
-        } catch (err) {
-            this.lastError = String(err);
-        } finally {
-            this.presetsLoading = false;
-        }
+  // Session stats methods
+  private async loadSessionStats() {
+    this.sessionStatsLoading = true;
+    try {
+      this.sessionStats = await fetchJson<SessionStats>(`${this.basePath}/session/stats`);
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.sessionStatsLoading = false;
     }
+  }
 
-    private async switchPreset(presetId: string) {
-        if (presetId === this.activePresetId || this.presetsSwitching) return;
-
-        this.presetsSwitching = true;
-        try {
-            await putJson(`${this.basePath}/presets/active`, { preset: presetId });
-            this.activePresetId = presetId;
-            this.presets = this.presets.map(p => ({ ...p, isActive: p.id === presetId }));
-        } catch (err) {
-            this.lastError = String(err);
-        } finally {
-            this.presetsSwitching = false;
-        }
+  private async forceCompact() {
+    if (this.sessionCompacting) return;
+    this.sessionCompacting = true;
+    try {
+      await fetch(`${this.basePath}/session/compact`, { method: "POST" });
+      await this.loadSessionStats();
+    } catch (err) {
+      this.lastError = String(err);
+    } finally {
+      this.sessionCompacting = false;
     }
+  }
 
-    // Usage methods
-    private async loadUsage() {
-        this.usageLoading = true;
-        try {
-            this.usageData = await fetchJson<UsageData>(`${this.basePath}/usage`);
-        } catch (err) {
-            this.lastError = String(err);
-        } finally {
-            this.usageLoading = false;
-        }
-    }
-
-    // Config methods
-    private async loadConfig() {
-        this.configLoading = true;
-        try {
-            const data = await fetchJson<{ config: unknown }>(`${this.basePath}/config`);
-            this.configRaw = JSON.stringify(data.config, null, 2);
-        } catch (err) {
-            this.lastError = String(err);
-        } finally {
-            this.configLoading = false;
-        }
-    }
-
-    private async saveConfig() {
-        this.configSaving = true;
-        try {
-            const config = JSON.parse(this.configRaw);
-            await fetch(`${this.basePath}/config`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ config }),
-            });
-        } catch (err) {
-            this.lastError = String(err);
-        } finally {
-            this.configSaving = false;
-        }
-    }
-
-    render() {
-        return html`
+  render() {
+    return html`
       <div class="app ${this.themeResolved}">
         <!-- Header -->
         <header class="topbar">
@@ -338,27 +380,27 @@ export class NodeAgentApp extends LitElement {
         </main>
       </div>
     `;
-    }
+  }
 
-    private renderTabContent() {
-        switch (this.tab) {
-            case "chat":
-                return this.renderChat();
-            case "presets":
-                return this.renderPresets();
-            case "usage":
-                return this.renderUsage();
-            case "config":
-                return this.renderConfig();
-            case "sessions":
-                return this.renderSessions();
-            default:
-                return html`<div>Unknown tab</div>`;
-        }
+  private renderTabContent() {
+    switch (this.tab) {
+      case "chat":
+        return this.renderChat();
+      case "presets":
+        return this.renderPresets();
+      case "usage":
+        return this.renderUsage();
+      case "config":
+        return this.renderConfig();
+      case "sessions":
+        return this.renderSessions();
+      default:
+        return html`<div>Unknown tab</div>`;
     }
+  }
 
-    private renderChat() {
-        return html`
+  private renderChat() {
+    return html`
       <section class="card chat">
         <div class="chat-thread">
           ${this.chatMessages.map((msg: any) => html`
@@ -382,11 +424,11 @@ export class NodeAgentApp extends LitElement {
               .value=${this.chatMessage}
               ?disabled=${!this.connected}
               @keydown=${(e: KeyboardEvent) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    this.sendChat();
-                }
-            }}
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          this.sendChat();
+        }
+      }}
               @input=${(e: Event) => this.chatMessage = (e.target as HTMLTextAreaElement).value}
               placeholder="Type a message... (Enter to send)"
             ></textarea>
@@ -409,14 +451,14 @@ export class NodeAgentApp extends LitElement {
         </div>
       </section>
     `;
+  }
+
+  private renderPresets() {
+    if (this.presetsLoading) {
+      return html`<div class="loading">Loading presets...</div>`;
     }
 
-    private renderPresets() {
-        if (this.presetsLoading) {
-            return html`<div class="loading">Loading presets...</div>`;
-        }
-
-        return html`
+    return html`
       <section class="card">
         <h2>Model Presets</h2>
         <p class="muted">Select a preset to switch your model configuration.</p>
@@ -450,25 +492,25 @@ export class NodeAgentApp extends LitElement {
         </button>
       </section>
     `;
+  }
+
+  private renderUsage() {
+    if (this.usageLoading) {
+      return html`<div class="loading">Loading usage data...</div>`;
     }
 
-    private renderUsage() {
-        if (this.usageLoading) {
-            return html`<div class="loading">Loading usage data...</div>`;
-        }
-
-        if (!this.usageData) {
-            return html`
+    if (!this.usageData) {
+      return html`
         <section class="card">
           <p>No usage data available.</p>
           <button class="btn" @click=${() => this.loadUsage()}>Load Usage</button>
         </section>
       `;
-        }
+    }
 
-        const formatNum = (n: number) => n.toLocaleString();
+    const formatNum = (n: number) => n.toLocaleString();
 
-        return html`
+    return html`
       <section class="card">
         <h2>Total Usage</h2>
         <div class="usage-stats">
@@ -515,10 +557,10 @@ export class NodeAgentApp extends LitElement {
         </button>
       </section>
     `;
-    }
+  }
 
-    private renderConfig() {
-        return html`
+  private renderConfig() {
+    return html`
       <section class="card">
         <h2>Configuration</h2>
         <p class="muted">Edit the raw JSON configuration.</p>
@@ -543,15 +585,67 @@ export class NodeAgentApp extends LitElement {
         </div>
       </section>
     `;
+  }
+
+  private renderSessions() {
+    if (this.sessionStatsLoading) {
+      return html`<div class="loading">Loading session stats...</div>`;
     }
 
-    private renderSessions() {
-        return html`
+    const formatNum = (n: number) => n.toLocaleString();
+    const formatDate = (ts: number | null | undefined) => {
+      if (!ts) return "Never";
+      return new Date(ts).toLocaleString();
+    };
+
+    if (!this.sessionStats?.enabled) {
+      return html`
+        <section class="card">
+          <h2>Sessions</h2>
+          <p class="muted">Shared session is not enabled.</p>
+          <p>Enable <code>sessions.sharedSession</code> in config to use a single session for all inputs.</p>
+        </section>
+      `;
+    }
+
+    return html`
       <section class="card">
-        <h2>Sessions</h2>
-        <p class="muted">View and manage active sessions.</p>
-        <p>Coming soon...</p>
+        <h2>Shared Session</h2>
+        <p class="muted">Single session shared across WhatsApp and UI.</p>
+        
+        <div class="usage-stats">
+          <div class="usage-stat">
+            <span class="usage-stat__value">${formatNum(this.sessionStats.messageCount ?? 0)}</span>
+            <span class="usage-stat__label">Messages</span>
+          </div>
+          <div class="usage-stat">
+            <span class="usage-stat__value">${formatNum(this.sessionStats.estimatedTokens ?? 0)}</span>
+            <span class="usage-stat__label">Est. Tokens</span>
+          </div>
+          <div class="usage-stat">
+            <span class="usage-stat__value">${this.sessionStats.compactionCount ?? 0}</span>
+            <span class="usage-stat__label">Compactions</span>
+          </div>
+        </div>
+        
+        <div style="margin-top: 16px;">
+          <p><strong>Session Key:</strong> <code>${this.sessionStats.sessionKey}</code></p>
+          <p><strong>Last Compaction:</strong> ${formatDate(this.sessionStats.lastCompactionAt)}</p>
+        </div>
+        
+        <div class="actions" style="margin-top: 16px;">
+          <button class="btn" @click=${() => this.loadSessionStats()}>
+            Refresh
+          </button>
+          <button 
+            class="btn" 
+            ?disabled=${this.sessionCompacting}
+            @click=${() => this.forceCompact()}
+          >
+            ${this.sessionCompacting ? "Compacting..." : "Force Compact"}
+          </button>
+        </div>
       </section>
     `;
-    }
+  }
 }
