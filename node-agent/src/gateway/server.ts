@@ -1,4 +1,5 @@
 import http from "node:http";
+import path from "node:path";
 import { WebSocketServer } from "ws";
 import type { Config } from "../config/schema.js";
 import type { AgentRunContext } from "../agents/run.js";
@@ -12,6 +13,9 @@ import { handleControlUiHttpRequest } from "./control-ui.js";
 import { readConfigFile, writeConfigFile } from "./config-store.js";
 import { getAllSessionUsages, getSessionUsage, getTotalUsage } from "../models/session-usage.js";
 import { resolveActivePreset, listPresets, getPreset } from "../models/preset-resolver.js";
+import { createSessionStore } from "../sessions/store.js";
+import { createSharedSessionManager, SHARED_SESSION_KEY, type SharedSessionManager } from "../sessions/shared-session.js";
+import { createSummarizationHook } from "../sessions/summarization.js";
 
 export type GatewayServer = {
   start: () => Promise<void>;
@@ -42,6 +46,34 @@ export function createGatewayServer(options: GatewayOptions): GatewayServer {
         config: options.config,
         authManager: options.runContext.authManager
       });
+
+      // Create shared session manager for single-session mode
+      const sessionsDir = options.config.sessions.dir ||
+        path.join(options.config.dataDir.replace("~", process.env.HOME || ""), "sessions");
+      const sessionStore = createSessionStore({ sessionsDir });
+      const compactionConfig = options.config.sessions.compaction;
+
+      let sharedSession: SharedSessionManager | null = null;
+      if (options.config.sessions.sharedSession) {
+        sharedSession = createSharedSessionManager({
+          store: sessionStore,
+          maxTokens: compactionConfig?.maxTokens ?? 100000,
+          keepLastMessages: compactionConfig?.keepLastMessages ?? 30,
+          onSummarize: compactionConfig?.useSummarization
+            ? createSummarizationHook({
+              config: options.config,
+              providerRegistry: options.runContext.providerRegistry
+            })
+            : undefined,
+          onCompactionStart: () => {
+            console.log("[Session] Starting compaction...");
+          },
+          onCompactionComplete: (dropped) => {
+            console.log(`[Session] Compaction complete, dropped ${dropped} messages`);
+          }
+        });
+      }
+
       server = http.createServer(async (req, res) => {
         if (!req.url) {
           res.writeHead(400).end();
@@ -423,6 +455,44 @@ export function createGatewayServer(options: GatewayOptions): GatewayServer {
           }
           return;
         }
+        // Shared session stats
+        if (url.pathname === "/session/stats" && req.method === "GET") {
+          try {
+            if (sharedSession) {
+              const stats = await sharedSession.getStats();
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({
+                enabled: true,
+                sessionKey: SHARED_SESSION_KEY,
+                ...stats
+              }));
+            } else {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ enabled: false }));
+            }
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        // Force compact shared session
+        if (url.pathname === "/session/compact" && req.method === "POST") {
+          try {
+            if (sharedSession) {
+              await sharedSession.forceCompact();
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: true }));
+            } else {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "Shared session not enabled" }));
+            }
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
         if (url.pathname === "/chat" && req.method === "POST") {
           const body = await readBody(req);
           try {
@@ -431,10 +501,51 @@ export function createGatewayServer(options: GatewayOptions): GatewayServer {
               sessionKey?: string;
               workspaceDir?: string;
             };
-            const result = await runAgentTurn(options.runContext, payload.messages, {
-              sessionKey: payload.sessionKey,
+
+            // Use shared session if enabled
+            const effectiveSessionKey = sharedSession
+              ? SHARED_SESSION_KEY
+              : (payload.sessionKey || "default");
+
+            // Append user message to shared session
+            if (sharedSession && payload.messages.length > 0) {
+              const lastMsg = payload.messages[payload.messages.length - 1];
+              if (lastMsg.role === "user") {
+                await sharedSession.append({
+                  role: "user",
+                  content: lastMsg.content,
+                  timestamp: Date.now()
+                });
+              }
+            }
+
+            // Load session history and combine with incoming messages
+            let contextMessages = payload.messages;
+            if (sharedSession) {
+              const history = await sharedSession.getMessages();
+              // Use history as context, but don't duplicate the last user message
+              if (history.length > 0) {
+                contextMessages = [
+                  ...history.slice(0, -1), // History minus last (which is the one we just added)
+                  ...payload.messages
+                ];
+              }
+            }
+
+            const result = await runAgentTurn(options.runContext, contextMessages, {
+              sessionKey: effectiveSessionKey,
               workspaceDir: payload.workspaceDir
             });
+
+            // Append assistant response to shared session
+            if (sharedSession && result.response) {
+              await sharedSession.append({
+                role: "assistant",
+                content: result.response,
+                timestamp: Date.now()
+              });
+            }
+
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify(result));
           } catch (err) {
