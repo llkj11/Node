@@ -193,6 +193,8 @@ export class NodeAgentApp extends LitElement {
   }
 
   // Chat methods
+  private chatWs: WebSocket | null = null;
+
   private async sendChat() {
     if (!this.chatMessage.trim() || this.chatSending) return;
 
@@ -202,26 +204,69 @@ export class NodeAgentApp extends LitElement {
     this.chatSending = true;
     this.chatStream = "";
 
-    try {
-      const res = await fetch(`${this.basePath}/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: [{ role: "user", content: message }],
-          sessionKey: this.sessionKey,
-          stream: false,
-        }),
-      });
-      const data = await res.json();
-      if (data.response) {
-        this.chatMessages = [...this.chatMessages, { role: "assistant", content: data.response }];
+    // Use WebSocket streaming
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${protocol}//${window.location.host}/chat/stream`;
+
+    this.chatWs = new WebSocket(wsUrl);
+
+    this.chatWs.onopen = () => {
+      this.chatWs?.send(JSON.stringify({
+        messages: [{ role: "user", content: message }],
+        sessionKey: this.sessionKey
+      }));
+    };
+
+    this.chatWs.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+
+        if (data.type === "stream" && data.event) {
+          // Handle stream events
+          if (data.event.type === "assistant_delta") {
+            this.chatStream = (this.chatStream || "") + data.event.delta;
+          } else if (data.event.type === "assistant_message") {
+            this.chatStream = data.event.text;
+          }
+        } else if (data.type === "done") {
+          // Complete - add final message
+          const finalContent = this.chatStream || data.result?.response || "";
+          if (finalContent) {
+            this.chatMessages = [...this.chatMessages, { role: "assistant", content: finalContent }];
+          }
+          this.chatStream = null;
+          this.chatSending = false;
+          this.chatWs?.close();
+          this.chatWs = null;
+        } else if (data.type === "error") {
+          this.lastError = data.error;
+          this.chatSending = false;
+          this.chatStream = null;
+          this.chatWs?.close();
+          this.chatWs = null;
+        }
+      } catch {
+        // Ignore parse errors
       }
-    } catch (err) {
-      this.lastError = String(err);
-    } finally {
+    };
+
+    this.chatWs.onerror = () => {
+      this.lastError = "WebSocket connection failed";
       this.chatSending = false;
       this.chatStream = null;
-    }
+    };
+
+    this.chatWs.onclose = () => {
+      if (this.chatSending) {
+        // Unexpected close
+        this.chatSending = false;
+        if (this.chatStream) {
+          // Save partial response
+          this.chatMessages = [...this.chatMessages, { role: "assistant", content: this.chatStream }];
+        }
+        this.chatStream = null;
+      }
+    };
   }
 
   private newSession() {

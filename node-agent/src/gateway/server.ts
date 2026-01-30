@@ -566,14 +566,54 @@ export function createGatewayServer(options: GatewayOptions): GatewayServer {
               sessionKey?: string;
               workspaceDir?: string;
             };
+
+            // Use shared session if enabled
+            const effectiveSessionKey = sharedSession
+              ? SHARED_SESSION_KEY
+              : (payload.sessionKey || "default");
+
+            // Append user message to shared session
+            if (sharedSession && payload.messages.length > 0) {
+              const lastMsg = payload.messages[payload.messages.length - 1];
+              if (lastMsg.role === "user") {
+                await sharedSession.append({
+                  role: "user",
+                  content: lastMsg.content,
+                  timestamp: Date.now()
+                });
+              }
+            }
+
+            // Load session history and combine with incoming messages
+            let contextMessages = payload.messages;
+            if (sharedSession) {
+              const history = await sharedSession.getMessages();
+              if (history.length > 0) {
+                contextMessages = [
+                  ...history.slice(0, -1),
+                  ...payload.messages
+                ];
+              }
+            }
+
             const stream = (event: StreamEvent) => {
               socket.send(JSON.stringify({ type: "stream", event }));
             };
-            const result = await runAgentTurn(options.runContext, payload.messages, {
-              sessionKey: payload.sessionKey,
+            const result = await runAgentTurn(options.runContext, contextMessages, {
+              sessionKey: effectiveSessionKey,
               workspaceDir: payload.workspaceDir,
               onStream: stream
             });
+
+            // Append assistant response to shared session
+            if (sharedSession && result.response) {
+              await sharedSession.append({
+                role: "assistant",
+                content: result.response,
+                timestamp: Date.now()
+              });
+            }
+
             socket.send(JSON.stringify({ type: "done", result }));
           } catch (err) {
             socket.send(
