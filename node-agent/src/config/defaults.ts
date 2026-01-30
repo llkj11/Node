@@ -8,7 +8,7 @@ export const DEFAULT_CONFIG: Config = {
   },
   gateway: {
     enabled: true,
-    host: "127.0.0.1",
+    host: "0.0.0.0",
     port: 18789,
     auth: {
       mode: "none",
