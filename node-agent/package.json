@@ -1,0 +1,32 @@
+{
+  "name": "node-agent",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "node --loader ts-node/esm src/index.ts",
+    "cli": "node --loader ts-node/esm src/cli.ts",
+    "install:local": "bash scripts/install.sh",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "node --loader ts-node/esm test/tool-runner.test.ts"
+  },
+  "bin": {
+    "node-agent": "dist/cli.js"
+  },
+  "dependencies": {
+    "@mariozechner/pi-agent-core": "^0.49.3",
+    "@mariozechner/pi-ai": "^0.49.3",
+    "@mariozechner/pi-coding-agent": "^0.49.3",
+    "@whiskeysockets/baileys": "7.0.0-rc.9",
+    "json5": "^2.2.3",
+    "node-cron": "^3.0.3",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.19.0",
+    "yaml": "^2.8.2"
+  },
+  "devDependencies": {
+    "ts-node": "^10.9.2",
+    "typescript": "^5.4.5"
+  }
+}

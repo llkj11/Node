@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+pnpm-lock.yaml
+
+# Env files
+.env
+.env.local
+
+# Editor swap files
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Build artifacts
+dist/
+*.log
+
+# Reference MoltBot source (keep as reference, don't commit)
+moltbot-2026.1.24/

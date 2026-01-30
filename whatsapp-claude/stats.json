@@ -1,0 +1,28 @@
+{
+  "sessions": {
+    "aa04a092-37b5-4fd7-8c6f-71cfb260145a": {
+      "totalCost": 0.5403109500000001,
+      "totalInputTokens": 470061,
+      "totalOutputTokens": 6691,
+      "contextWindow": 200000,
+      "lastInputTokens": 43267,
+      "turns": 14
+    },
+    "4eae76b3-a79d-42c9-9533-3df3b0bcc284": {
+      "totalCost": 2.1294915,
+      "totalInputTokens": 1994556,
+      "totalOutputTokens": 11991,
+      "contextWindow": 200000,
+      "lastInputTokens": 135692,
+      "turns": 17
+    }
+  },
+  "daily": {
+    "2026-01-29": {
+      "cost": 2.6698024499999997,
+      "inputTokens": 2464617,
+      "outputTokens": 18682,
+      "requests": 31
+    }
+  }
+}

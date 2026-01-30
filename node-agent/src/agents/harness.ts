@@ -1,0 +1,93 @@
+import type { AgentRuntime } from "./runtime.js";
+import type { ToolCall, ToolResult, ToolDefinition } from "../tools/types.js";
+import type { ToolRunner } from "../tools/runner.js";
+import type { ModelProvider, ModelMessage, StreamEvent } from "../models/types.js";
+import { runToolLoop } from "./tool-loop.js";
+
+export type AgentMessage = {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+};
+
+export type AgentRunResult = {
+  response: string;
+  toolCalls: ToolCall[];
+  toolResults: ToolResult[];
+  messages: AgentMessage[];
+};
+
+export type AgentRunParams = {
+  runtime: AgentRuntime;
+  provider: ModelProvider;
+  toolRunner: ToolRunner;
+  tools: ToolDefinition[];
+  messages: AgentMessage[];
+  sessionKey?: string;
+  workspaceDir?: string;
+  onStream?: (event: StreamEvent) => void;
+  maxToolLoops?: number;
+};
+
+export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> {
+  const transcript: AgentMessage[] = [...params.messages];
+  const allToolCalls: ToolCall[] = [];
+  const allToolResults: ToolResult[] = [];
+  const maxLoops = params.maxToolLoops ?? 4;
+  let responseText = "";
+
+  for (let attempt = 0; attempt < maxLoops; attempt += 1) {
+    const modelResponse = await params.provider.run({
+      messages: transcript as ModelMessage[],
+      tools: params.tools,
+      sessionKey: params.sessionKey,
+      agentId: params.runtime.config.agentId,
+      workspaceDir: params.workspaceDir,
+      onStream: params.onStream
+    });
+
+    responseText = modelResponse.text ?? "";
+    if (responseText) {
+      transcript.push({ role: "assistant", content: responseText });
+      params.onStream?.({ type: "assistant_delta", delta: responseText });
+      params.onStream?.({ type: "assistant_message", text: responseText });
+    }
+
+    const toolCalls = modelResponse.toolCalls ?? [];
+    if (toolCalls.length === 0) break;
+    for (const call of toolCalls) {
+      params.onStream?.({ type: "tool_call", toolCall: call });
+    }
+
+    const toolOutcome = await runToolLoop(toolCalls, params.toolRunner);
+    allToolCalls.push(...toolOutcome.toolCalls);
+    allToolResults.push(...toolOutcome.toolResults);
+
+    for (const result of toolOutcome.toolResults) {
+      const payload = {
+        id: result.id,
+        name: result.name,
+        output: result.output,
+        isError: result.isError ?? false
+      };
+      transcript.push({ role: "tool", content: JSON.stringify(payload) });
+      params.onStream?.({ type: "tool_result", toolResult: result });
+    }
+
+    if (requiresApproval(toolOutcome.toolResults)) break;
+  }
+
+  return {
+    response: responseText,
+    toolCalls: allToolCalls,
+    toolResults: allToolResults,
+    messages: transcript
+  };
+}
+
+function requiresApproval(results: ToolResult[]): boolean {
+  return results.some((result) => {
+    if (!result.isError) return false;
+    if (!result.output || typeof result.output !== "object") return false;
+    return (result.output as { error?: string }).error === "approval_required";
+  });
+}

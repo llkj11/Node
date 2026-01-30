@@ -1,0 +1,134 @@
+// Node Agent example configuration
+{
+  // Base data directory for state
+  dataDir: "~/.node-agent",
+
+  // Agent identity
+  agentId: "main",
+  agent: {
+    workspaceDir: "~/node-agent-workspace"
+  },
+
+  gateway: {
+    enabled: true,
+    host: "127.0.0.1",
+    port: 18789,
+    auth: {
+      mode: "token", // "none" or "token"
+      token: "CHANGE_ME"
+    }
+  },
+
+  models: {
+    providerMode: "sdk", // "sdk" (pi-ai) or "http"
+    defaultProvider: "anthropic",
+    fallbackProviders: ["openai"],
+    auth: {
+      profilesFile: "", // auto-filled under dataDir if empty
+      cooldownSeconds: 15,
+      refreshSkewSeconds: 60,
+      syncExternal: true, // auto-import OAuth creds from CLI logins
+      encryption: {
+        enabled: false,
+        keyEnv: "NODE_AGENT_AUTH_KEY",
+        keyFile: "",
+        keyCommand: "",
+        keychain: {
+          service: "",
+          account: ""
+        }
+      },
+      providers: {
+        // google: { tokenEndpoint, deviceCodeEndpoint, ... }
+      }
+    },
+    providers: {
+      anthropic: {
+        apiKey: "${ANTHROPIC_API_KEY}",
+        apiKeys: [], // optional additional keys for rotation
+        authProfiles: [], // optional profile IDs from auth.json
+        authMode: "api-key", // "api-key" (x-api-key) or "bearer" (OAuth/token)
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-3-5-sonnet-latest",
+        maxOutputTokens: 1200
+      },
+      openai: {
+        apiKey: "${OPENAI_API_KEY}",
+        apiKeys: [],
+        authProfiles: [],
+        authMode: "bearer",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-4.1",
+        maxOutputTokens: 1200
+      },
+      google: {
+        apiKey: "${GEMINI_API_KEY}",
+        apiKeys: [],
+        authProfiles: [],
+        authMode: "x-goog-api-key", // "x-goog-api-key" | "query" | "bearer"
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-1.5-pro",
+        maxOutputTokens: 1200
+      },
+      openrouter: {
+        apiKey: "${OPENROUTER_API_KEY}",
+        apiKeys: [],
+        authProfiles: [],
+        authMode: "bearer",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "openai/gpt-4o",
+        maxOutputTokens: 1200,
+        appUrl: "https://your.app", // optional; sent as HTTP-Referer
+        appName: "Node Agent" // optional; sent as X-Title
+      }
+    }
+  },
+
+  tools: {
+    policyMode: "prompt", // "allow" | "prompt" | "deny"
+    allowTools: [],
+    denyTools: []
+  },
+
+  sandbox: {
+    allowedRoots: [".", "~/projects"],
+    allowExec: false
+  },
+
+  sessions: {
+    dir: "" // auto-filled under dataDir if empty
+  },
+
+  memory: {
+    dir: "", // auto-filled
+    indexFile: "" // auto-filled
+  },
+
+  skills: {
+    loadDirs: ["~/.node-agent/skills", "./skills"],
+    enabled: [],
+    disabled: []
+  },
+
+  cron: {
+    enabled: true,
+    jobsFile: "" // auto-filled
+  },
+
+  integrations: {
+    whatsapp: {
+      enabled: true,
+      authDir: "", // auto-filled
+      sessionsFile: "", // auto-filled
+      selfOnly: true
+    }
+  },
+
+  approvals: {
+    file: "" // auto-filled
+  },
+
+  audit: {
+    file: "" // auto-filled
+  }
+}

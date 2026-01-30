@@ -1,0 +1,389 @@
+import http from "node:http";
+import { WebSocketServer } from "ws";
+import type { Config } from "../config/schema.js";
+import type { AgentRunContext } from "../agents/run.js";
+import { runAgentTurn } from "../agents/run.js";
+import type { StreamEvent } from "../models/types.js";
+import { createToolRunner } from "../tools/runner.js";
+import { createOnboardingWizard } from "./onboarding.js";
+import { buildConfigSchema } from "./config-schema.js";
+import { renderPortal } from "./portal.js";
+import { readConfigFile, writeConfigFile } from "./config-store.js";
+
+export type GatewayServer = {
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
+};
+
+export type GatewayOptions = {
+  config: Config;
+  runContext: AgentRunContext;
+};
+
+export function createGatewayServer(options: GatewayOptions): GatewayServer {
+  let server: http.Server | null = null;
+  let wss: WebSocketServer | null = null;
+
+  return {
+    async start() {
+      if (!options.config.gateway.enabled) return;
+      if (server) return;
+      const toolRunner = createToolRunner(
+        options.runContext.toolRegistry,
+        options.runContext.toolPolicy,
+        options.runContext.approvals,
+        options.runContext.audit,
+        options.runContext.config.sandbox
+      );
+      const wizard = createOnboardingWizard({
+        config: options.config,
+        authManager: options.runContext.authManager
+      });
+      server = http.createServer(async (req, res) => {
+        if (!req.url) {
+          res.writeHead(400).end();
+          return;
+        }
+        if (!isAuthorized(options.config, req)) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "unauthorized" }));
+          return;
+        }
+        const url = new URL(req.url, `http://${options.config.gateway.host}`);
+        if (url.pathname === "/" && req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "text/html" });
+          res.end(renderPortal());
+          return;
+        }
+        if (url.pathname === "/portal" && req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "text/html" });
+          res.end(renderPortal());
+          return;
+        }
+        if (url.pathname === "/wizard/start" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = body ? (JSON.parse(body) as { mode?: "local" | "remote"; workspace?: string }) : {};
+            const response = await wizard.start(payload);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(response));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/wizard/next" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as {
+              sessionId: string;
+              answer?: { stepId?: string; value?: unknown };
+            };
+            const response = await wizard.next(payload);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(response));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/wizard/status" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { sessionId: string };
+            const response = wizard.status(payload);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(response));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/wizard/cancel" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { sessionId: string };
+            const response = wizard.cancel(payload);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(response));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/config/schema" && req.method === "GET") {
+          const response = buildConfigSchema();
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(response));
+          return;
+        }
+        if (url.pathname === "/config" && req.method === "GET") {
+          const response = readConfigFile(options.config);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(response));
+          return;
+        }
+        if (url.pathname === "/config" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { config?: Record<string, unknown> };
+            const next = payload.config ?? {};
+            const result = writeConfigFile(options.config, next);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (req.url === "/health") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (url.pathname === "/status" && req.method === "GET") {
+          const sessions = (await options.runContext.runtime.sessionStore?.list()) ?? [];
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              uptime: process.uptime(),
+              providers: options.runContext.providerRegistry.list().map((provider) => provider.name),
+              tools: options.runContext.toolRegistry.list().map((tool) => tool.name),
+              sessions: sessions.length
+            })
+          );
+          return;
+        }
+        if (url.pathname === "/tools" && req.method === "GET") {
+          const tools = options.runContext.toolRegistry.list().map((tool) => ({
+            name: tool.name,
+            description: tool.description ?? "",
+            parameters: tool.parameters
+          }));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ tools }));
+          return;
+        }
+        if (url.pathname === "/sessions" && req.method === "GET") {
+          const sessions = (await options.runContext.runtime.sessionStore?.list()) ?? [];
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ sessions }));
+          return;
+        }
+        if (url.pathname === "/tools/invoke" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { name: string; input?: Record<string, unknown> };
+            const result = await toolRunner.execute({
+              id: `tool_${Date.now()}`,
+              name: payload.name,
+              input: payload.input ?? {}
+            });
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/approvals" && req.method === "GET") {
+          const approvals = options.runContext.approvals?.list("pending") ?? [];
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ approvals }));
+          return;
+        }
+        if (url.pathname === "/approvals/approve" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { id: string };
+            const approval = options.runContext.approvals?.get(payload.id);
+            if (!approval) {
+              res.writeHead(404, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "approval_not_found" }));
+              return;
+            }
+            const result = await toolRunner.execute(
+              {
+                id: `tool_${Date.now()}`,
+                name: approval.toolName,
+                input: approval.input
+              },
+              { forceAllow: true }
+            );
+            options.runContext.approvals?.approve(payload.id);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ approval, result }));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/approvals/deny" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { id: string; reason?: string };
+            const approval = options.runContext.approvals?.deny(payload.id, payload.reason);
+            if (!approval) {
+              res.writeHead(404, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "approval_not_found" }));
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ approval }));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/sessions/repair" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { sessionKey: string };
+            const sessionStore = options.runContext.runtime.sessionStore;
+            await sessionStore?.repair(payload.sessionKey);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: true }));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/sessions/compact" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as { sessionKey: string; keepLast?: number };
+            const sessionStore = options.runContext.runtime.sessionStore;
+            await sessionStore?.compact(payload.sessionKey, payload.keepLast);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: true }));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        if (url.pathname === "/chat" && req.method === "POST") {
+          const body = await readBody(req);
+          try {
+            const payload = JSON.parse(body) as {
+              messages: Array<{ role: "system" | "user" | "assistant" | "tool"; content: string }>;
+              sessionKey?: string;
+              workspaceDir?: string;
+            };
+            const result = await runAgentTurn(options.runContext, payload.messages, {
+              sessionKey: payload.sessionKey,
+              workspaceDir: payload.workspaceDir
+            });
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+          return;
+        }
+        res.writeHead(404).end();
+      });
+
+      wss = new WebSocketServer({ noServer: true });
+      wss.on("connection", (socket) => {
+        socket.on("message", async (raw) => {
+          try {
+            const payload = JSON.parse(String(raw)) as {
+              messages: Array<{ role: "system" | "user" | "assistant" | "tool"; content: string }>;
+              sessionKey?: string;
+              workspaceDir?: string;
+            };
+            const stream = (event: StreamEvent) => {
+              socket.send(JSON.stringify({ type: "stream", event }));
+            };
+            const result = await runAgentTurn(options.runContext, payload.messages, {
+              sessionKey: payload.sessionKey,
+              workspaceDir: payload.workspaceDir,
+              onStream: stream
+            });
+            socket.send(JSON.stringify({ type: "done", result }));
+          } catch (err) {
+            socket.send(
+              JSON.stringify({ type: "error", error: err instanceof Error ? err.message : String(err) })
+            );
+          }
+        });
+      });
+
+      server.on("upgrade", (req, socket, head) => {
+        if (!req.url) {
+          socket.destroy();
+          return;
+        }
+        if (!isAuthorized(options.config, req)) {
+          socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        const url = new URL(req.url, `http://${options.config.gateway.host}`);
+        if (url.pathname !== "/chat/stream") {
+          socket.destroy();
+          return;
+        }
+        wss?.handleUpgrade(req, socket, head, (ws) => {
+          wss?.emit("connection", ws, req);
+        });
+      });
+
+      await new Promise<void>((resolve) => {
+        server?.listen(options.config.gateway.port, options.config.gateway.host, () => resolve());
+      });
+    },
+    async stop() {
+      if (!server) return;
+      await new Promise<void>((resolve) => server?.close(() => resolve()));
+      if (wss) {
+        wss.close();
+        wss = null;
+      }
+      server = null;
+    }
+  };
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function isAuthorized(config: Config, req: http.IncomingMessage): boolean {
+  if (config.gateway.auth.mode !== "token") return true;
+  const token = config.gateway.auth.token?.trim();
+  if (!token) return false;
+  const header = req.headers.authorization ?? "";
+  if (header.startsWith("Bearer ")) {
+    return header.slice("Bearer ".length) === token;
+  }
+  const custom = req.headers["x-node-agent-token"];
+  if (typeof custom === "string" && custom === token) return true;
+  if (Array.isArray(custom) && custom.includes(token)) return true;
+  try {
+    if (req.url) {
+      const url = new URL(req.url, `http://${config.gateway.host}`);
+      if (url.searchParams.get("token") === token) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
