@@ -312,7 +312,7 @@ export class NodeAgentApp extends LitElement {
   private async loadPresets() {
     this.presetsLoading = true;
     try {
-      const data = await fetchJson<{ presets: Preset[]; activePreset: string }>(`${this.basePath}/presets`);
+      const data = await fetchJson<{ presets: Preset[]; activePreset: string }>(`/presets`);
       this.presets = data.presets;
       this.activePresetId = data.activePreset;
     } catch (err) {
@@ -327,7 +327,7 @@ export class NodeAgentApp extends LitElement {
 
     this.presetsSwitching = true;
     try {
-      await putJson(`${this.basePath}/presets/active`, { preset: presetId });
+      await putJson(`/presets/active`, { preset: presetId });
       this.activePresetId = presetId;
       this.presets = this.presets.map(p => ({ ...p, isActive: p.id === presetId }));
     } catch (err) {
@@ -341,7 +341,7 @@ export class NodeAgentApp extends LitElement {
   private async loadUsage() {
     this.usageLoading = true;
     try {
-      this.usageData = await fetchJson<UsageData>(`${this.basePath}/usage`);
+      this.usageData = await fetchJson<UsageData>(`/usage`);
     } catch (err) {
       this.lastError = String(err);
     } finally {
@@ -353,7 +353,7 @@ export class NodeAgentApp extends LitElement {
   private async loadConfig() {
     this.configLoading = true;
     try {
-      const data = await fetchJson<{ config: unknown }>(`${this.basePath}/config`);
+      const data = await fetchJson<{ config: unknown }>(`/config`);
       this.configRaw = JSON.stringify(data.config, null, 2);
     } catch (err) {
       this.lastError = String(err);
@@ -366,7 +366,7 @@ export class NodeAgentApp extends LitElement {
     this.configSaving = true;
     try {
       const config = JSON.parse(this.configRaw);
-      await fetch(`${this.basePath}/config`, {
+      await fetch(`/config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ config }),
@@ -382,7 +382,7 @@ export class NodeAgentApp extends LitElement {
   private async loadSessionStats() {
     this.sessionStatsLoading = true;
     try {
-      this.sessionStats = await fetchJson<SessionStats>(`${this.basePath}/session/stats`);
+      this.sessionStats = await fetchJson<SessionStats>(`/session/stats`);
     } catch (err) {
       this.lastError = String(err);
     } finally {
@@ -394,7 +394,7 @@ export class NodeAgentApp extends LitElement {
     if (this.sessionCompacting) return;
     this.sessionCompacting = true;
     try {
-      await fetch(`${this.basePath}/session/compact`, { method: "POST" });
+      await fetch(`/session/compact`, { method: "POST" });
       await this.loadSessionStats();
     } catch (err) {
       this.lastError = String(err);
@@ -737,7 +737,7 @@ export class NodeAgentApp extends LitElement {
     this.wizardFormValues = {};
 
     try {
-      const res = await fetch(`${this.basePath}/wizard/start`, {
+      const res = await fetch(`/wizard/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({})
@@ -764,7 +764,7 @@ export class NodeAgentApp extends LitElement {
 
     this.wizardLoading = true;
     try {
-      const res = await fetch(`${this.basePath}/wizard/next`, {
+      const res = await fetch(`/wizard/next`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -797,7 +797,7 @@ export class NodeAgentApp extends LitElement {
     if (!this.wizardSessionId) return;
 
     try {
-      await fetch(`${this.basePath}/wizard/cancel`, {
+      await fetch(`/wizard/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionId: this.wizardSessionId })
