@@ -85,7 +85,7 @@ export async function bootstrap(): Promise<void> {
     sessionsDir: config.sessions.dir,
     memoryIndex: config.memory.indexFile
   });
-  logger.info("providers registered", providerRegistry.list().map((provider) => provider.name));
+  logger.info("providers registered", { providers: providerRegistry.list().map((provider) => provider.name) });
 
   if (config.cron.enabled) {
     await scheduler.start();

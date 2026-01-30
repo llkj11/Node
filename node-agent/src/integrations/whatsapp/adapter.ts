@@ -28,7 +28,7 @@ export function createWhatsAppIntegration(options: WhatsAppIntegrationOptions): 
     async stop() {
       stopping = true;
       if (socket) {
-        socket.end?.();
+        socket.end?.(undefined);
         socket.ws?.close?.();
         socket = null;
       }
@@ -77,7 +77,7 @@ export function createWhatsAppIntegration(options: WhatsAppIntegrationOptions): 
       }
       if (connection === "close") {
         const shouldReconnect =
-          lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut && !stopping;
+          (lastDisconnect?.error as any)?.output?.statusCode !== DisconnectReason.loggedOut && !stopping;
         options.logger.warn("[whatsapp] connection closed", { shouldReconnect });
         if (shouldReconnect) {
           startSocket().catch((err) => options.logger.error("[whatsapp] restart failed", { err }));
@@ -182,7 +182,7 @@ type MessagePart =
 
 function parseMediaTags(text: string): MessagePart[] {
   const parts: MessagePart[] = [];
-  const mediaRegex = /\\[(IMAGE|AUDIO|FILE):([^\\]]+)\\]/g;
+  const mediaRegex = /\[(IMAGE|AUDIO|FILE):([^\]]+)\]/g;
   let lastIndex = 0;
   let match;
 
@@ -228,6 +228,6 @@ async function sendMessagePart(
   } else if (part.type === "audio") {
     await sock.sendMessage(chatId, { audio: { url: part.path }, mimetype: "audio/mpeg" });
   } else if (part.type === "file") {
-    await sock.sendMessage(chatId, { document: { url: part.path }, fileName: path.basename(part.path) });
+    await sock.sendMessage(chatId, { document: { url: part.path }, fileName: path.basename(part.path), mimetype: "application/octet-stream" });
   }
 }

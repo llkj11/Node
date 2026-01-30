@@ -43,7 +43,7 @@ export function createOpenRouterProvider(config: Config, authManager?: AuthProfi
       for (const profile of profiles) {
         try {
           const headers = buildHeaders(profile, providerConfig);
-          const response = await fetchJson(`${providerConfig.baseUrl.replace(/\\/+$/g, "")}/chat/completions`, {
+          const response = await fetchJson(`${providerConfig.baseUrl.replace(/\/+$/g, "")}/chat/completions`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
