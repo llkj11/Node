@@ -18,3 +18,8 @@ dist/
 
 # Reference MoltBot source (keep as reference, don't commit)
 moltbot-2026.1.24/
+
+# WhatsApp auth/session data (sensitive)
+whatsapp-claude/auth/
+whatsapp-claude/memory/
+whatsapp-claude/.claude/

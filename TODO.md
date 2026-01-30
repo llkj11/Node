@@ -20,8 +20,8 @@
 - [x] Add workspace + memory Markdown layout and tools
 
 ## Parity Remaining (Next)
-- [ ] Add full gateway daemon management (uninstall, logs, health/probe CLI, deep status)
-- [ ] Add gateway discovery + remote access helpers (SSH/tailscale parity)
+- [x] Add full gateway daemon management (uninstall, logs, health/probe CLI, deep status)
+- [x] Add gateway discovery + remote access helpers (SSH/tailscale parity)
 - [ ] Expand portal UI (sessions list, approvals, tools, memory editor, live stream)
 - [ ] Memory flush before compaction (silent prompt + write-to-memory)
 - [ ] Memory embeddings + vector search (local/remote providers + config)

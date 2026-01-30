@@ -88,6 +88,24 @@ async function handleGateway(args: string[]): Promise<void> {
     return;
   }
 
+  if (sub === "uninstall") {
+    const result = uninstallService();
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
+  if (sub === "logs") {
+    await logsService(options);
+    return;
+  }
+
+  if (sub === "health") {
+    const result = await healthCheck(options);
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
   console.error(`[node-agent] Unknown gateway subcommand: ${sub}`);
   printHelp();
   process.exit(1);
@@ -123,12 +141,18 @@ function printHelp(): void {
   console.log(`node-agent
 
 Usage:
-  node-agent gateway run [--open] [--wizard]
-  node-agent gateway status [--url http://127.0.0.1:18789] [--token <token>]
+  node-agent gateway run [--open] [--wizard] [--tailscale <off|serve|funnel>]
+  node-agent gateway status [--url http://127.0.0.1:18789] [--token <token>] [--deep]
   node-agent gateway install
   node-agent gateway start
   node-agent gateway stop
   node-agent gateway restart
+  node-agent gateway uninstall
+  node-agent gateway logs [--lines <n>] [--follow]
+  node-agent gateway health [--url http://127.0.0.1:18789] [--token <token>]
+  node-agent remote tunnel <ssh-target> [--remote-port <port>] [--identity <key>]
+  node-agent remote tailscale [--port <port>] [--mode <serve|funnel>]
+  node-agent remote status
   node-agent wizard [--url http://127.0.0.1:18789] [--token <token>]
 `);
 }
@@ -389,6 +413,153 @@ function restartService(): Record<string, unknown> {
   }
   stopPidDaemon();
   return startPidDaemon();
+}
+
+function uninstallService(): Record<string, unknown> {
+  const config = loadConfig();
+
+  // First stop the service
+  try {
+    stopService();
+  } catch {
+    // Best-effort stop
+  }
+
+  if (isSystemdAvailable()) {
+    const servicePath = systemdServicePath(config.agentId);
+    const service = path.basename(servicePath);
+    try {
+      runCommand(`systemctl --user disable ${service}`);
+    } catch {
+      // May not exist
+    }
+    if (fs.existsSync(servicePath)) {
+      fs.unlinkSync(servicePath);
+      runCommand("systemctl --user daemon-reload");
+      return { uninstalled: true, type: "systemd", servicePath };
+    }
+    return { uninstalled: false, type: "systemd", error: "service_not_installed" };
+  }
+
+  if (isLaunchdAvailable()) {
+    const plistPath = launchdServicePath(config.agentId);
+    const label = launchdLabel(config.agentId);
+    try {
+      runCommand(`launchctl unload "${plistPath}"`);
+    } catch {
+      // May not be loaded
+    }
+    if (fs.existsSync(plistPath)) {
+      fs.unlinkSync(plistPath);
+      return { uninstalled: true, type: "launchd", plistPath, label };
+    }
+    return { uninstalled: false, type: "launchd", error: "service_not_installed" };
+  }
+
+  // Clean up PID file for non-service installs
+  const pidFile = resolvePidFile(config.agentId);
+  if (fs.existsSync(pidFile)) {
+    fs.unlinkSync(pidFile);
+  }
+  return { uninstalled: true, type: "pid" };
+}
+
+async function logsService(options: Record<string, string>): Promise<void> {
+  const config = loadConfig();
+  const lines = options.lines ?? "50";
+  const follow = options.follow === "true";
+
+  if (isSystemdAvailable()) {
+    const service = path.basename(systemdServicePath(config.agentId));
+    const args = [
+      "--user",
+      "-u", service,
+      "-n", lines,
+      "--no-pager"
+    ];
+    if (follow) args.push("-f");
+
+    const child = spawn("journalctl", args, { stdio: "inherit" });
+    await new Promise<void>((resolve) => {
+      child.on("close", () => resolve());
+      child.on("error", (err) => {
+        console.error(`[node-agent] journalctl failed: ${err.message}`);
+        resolve();
+      });
+    });
+    return;
+  }
+
+  // For launchd or pid-based daemons, check for log files
+  const dataDir = expandHome(config.dataDir);
+  const logPath = path.join(dataDir, "agents", config.agentId, "gateway.log");
+
+  if (fs.existsSync(logPath)) {
+    const tailArgs = ["-n", lines];
+    if (follow) tailArgs.push("-f");
+    tailArgs.push(logPath);
+
+    const child = spawn("tail", tailArgs, { stdio: "inherit" });
+    await new Promise<void>((resolve) => {
+      child.on("close", () => resolve());
+      child.on("error", (err) => {
+        console.error(`[node-agent] tail failed: ${err.message}`);
+        resolve();
+      });
+    });
+    return;
+  }
+
+  console.log(`[node-agent] No logs found. Log path: ${logPath}`);
+  if (isLaunchdAvailable()) {
+    console.log(`[node-agent] For launchd services, check: ~/Library/Logs/DiagnosticReports/`);
+  }
+}
+
+async function healthCheck(options: Record<string, string>): Promise<Record<string, unknown>> {
+  const config = loadConfig();
+  const url = options.url ?? `http://${config.gateway.host}:${config.gateway.port}`;
+  const token = options.token ?? config.gateway.auth.token;
+  const headers: Record<string, string> = {};
+  if (config.gateway.auth.mode === "token" && token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const startTime = Date.now();
+
+  try {
+    const res = await fetch(`${url}/health`, { headers });
+    const latencyMs = Date.now() - startTime;
+
+    if (res.ok) {
+      const body = await res.json().catch(() => ({}));
+      return {
+        ok: true,
+        status: res.status,
+        latencyMs,
+        body,
+        url: `${url}/health`
+      };
+    }
+
+    const body = await res.text().catch(() => "");
+    return {
+      ok: false,
+      status: res.status,
+      latencyMs,
+      body,
+      url: `${url}/health`
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startTime;
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      latencyMs,
+      url: `${url}/health`,
+      hint: "Gateway may not be running. Try: node-agent gateway start"
+    };
+  }
 }
 
 function startPidDaemon(): Record<string, unknown> {
